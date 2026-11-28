@@ -2188,7 +2188,7 @@ function pagarFatura(cid, ym, existente) {
       <label>Data<input type="date" name="data" value="${existente ? existente.data : hoje()}" required></label></div>
       <label class="marcar"><input type="checkbox" name="quita" ${existente ? (existente.quita ? "checked" : "") : !aberta ? "checked" : ""}> Paguei a fatura inteira</label>
       ${aberta ? `<p style="font-size:12.5px;color:#9A6B00;background:#FFF6E5;border-radius:10px;padding:8px 10px;margin:0 0 8px">Esta fatura ainda está aberta (fecha dia ${cartao(cid).fechamento}). Compras lançadas depois continuam a pagar.</p>` : ""}
-      <p style="font-size:12.5px;color:#777;margin:-4px 0 10px">Marcado: todas as compras desta fatura passam a contar como pagas, mesmo se o valor do banco for um pouco diferente do app. Desmarque se pagou só uma parte.</p>
+      <p style="font-size:12.5px;color:#777;margin:-4px 0 10px">Marcado: as compras lançadas até agora nesta fatura passam a contar como pagas, mesmo se o valor do banco for um pouco diferente do app. Compra lançada depois continua a pagar. Desmarque se pagou só uma parte.</p>
       <p class="erro" data-e></p>
       <div class="botoes"><button class="btn preto">${existente ? "Salvar" : "Confirmar pagamento"}</button>
       ${existente ? `<button type="button" class="btn perigo" data-apagar>Apagar pagamento</button>` : ""}</div>
