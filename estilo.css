@@ -1062,3 +1062,15 @@ button.box.rs-fx { display: block; width: 100%; text-align: left; font: inherit;
 .fat-vf .valf { margin: 0; }
 .fat-vf-d { text-align: right; } .fat-vf-d small { display: block; margin-top: 4px; line-height: 1.35; }
 .etiqueta.parcial { background: #FFF3D6; color: #9A6B00; }
+
+/* v3.33 — dividir pagamento ao confirmar um recorrente */
+.chip.chip-div { border-style: dashed; border-color: var(--laranja); color: var(--laranja); }
+.dv-sub { text-align: center; color: #777; font-size: 13.5px; margin: -6px 0 10px; }
+.dv-parte { border: 1.5px solid #E3E6EB; border-radius: 16px; padding: 10px 12px 2px; margin-bottom: 10px; }
+.dv-t { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #888; margin-bottom: 4px; }
+.dv-x { color: #aaa; padding: 2px; } .dv-x svg.ic { width: 18px; height: 18px; }
+.dv-mais { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; border: 1.5px dashed var(--laranja); color: var(--laranja); border-radius: 14px; padding: 11px; font-weight: 700; font-size: 14.5px; }
+.dv-mais svg.ic { width: 18px; height: 18px; }
+.dv-tot { display: flex; justify-content: space-between; align-items: center; background: #F6F8FB; border-radius: 12px; padding: 10px 14px; margin-top: 12px; font-size: 14px; }
+.dv-tot b { font-size: 17px; }
+.dv-nota { font-size: 12.5px; color: #777; margin: 10px 2px; line-height: 1.45; }

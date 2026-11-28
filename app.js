@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.32";
+const VERSAO_APP = "3.33";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -2206,6 +2206,49 @@ function pagarFatura(cid, ym, existente) {
   };
 }
 
+// Confirmar um recorrente dividindo o pagamento: cada parte vira um lançamento (cartão pode ser parcelado), todos ligados ao recorrente no mês
+function abrirDividir(ctx) {
+  const f = ctx.fixo, nome = f.nota || cat(f.cat).nome, des = ctx.tipo === "despesa";
+  const formas = [...S.d.contas.map((c) => ({ v: "conta:" + c.id, r: c.nome + (ehBenef(c) ? " (benefício)" : "") })), ...(des ? S.d.cartoes.map((c) => ({ v: "cartao:" + c.id, r: c.nome + " (cartão)" })) : [])];
+  const el = abrirCamada(`<div data-dv></div>`);
+  const total = () => ctx.partes.reduce((t, p) => t + (p.v > 0 ? p.v : 0), 0);
+  const pintar = () => {
+    $("[data-dv]", el).innerHTML = `<h2>Dividir pagamento</h2>
+      <p class="dv-sub">${esc(nome)} · ${dataCurta(ctx.data)} · ${nomeMes(ctx.ym)}</p>
+      ${ctx.partes.map((p, i) => `<div class="dv-parte"><div class="dv-t"><span>Parte ${i + 1}</span>${ctx.partes.length > 1 ? `<button type="button" class="dv-x" data-tira="${i}" aria-label="Tirar">${ic("x")}</button>` : ""}</div>
+        <div class="dois"><label>Valor (R$)<input data-v="${i}" inputmode="decimal" value="${p.v ? nf2.format(p.v / 100) : ""}" placeholder="0,00"></label>
+        <label>${des ? "Pagou com" : "Entrou em"}<select data-fo="${i}">${formas.map((o) => `<option value="${o.v}" ${o.v === p.forma ? "selected" : ""}>${esc(o.r)}</option>`).join("")}</select></label></div>
+        ${p.forma.startsWith("cartao:") ? `<label>Parcelas<select data-n="${i}">${Array.from({ length: 12 }, (_, k) => k + 1).map((k) => `<option value="${k}" ${k === p.n ? "selected" : ""}>${k === 1 ? "À vista (1x)" : `${k}x${p.v > 0 ? ` de ${fmtR(Math.floor(p.v / k))}` : ""}`}</option>`).join("")}</select></label>` : ""}</div>`).join("")}
+      <button type="button" class="dv-mais" data-mais>${ic("plus")}Adicionar outra forma</button>
+      <div class="dv-tot"><span>Total confirmado</span><b class="num" data-tot>${fmtR(total())}</b></div>
+      <p class="dv-nota">Vira um lançamento para cada forma, todos ligados a ${esc(nome)} de ${nomeMes(ctx.ym)}. Nos Fixos, o mês conta a soma das partes. ${des ? "A parte do cartão vai para a fatura; as outras saem do saldo de onde foram pagas." : ""}</p>
+      <p class="erro" data-e></p>
+      <div class="botoes"><button class="btn preto" data-conf>Confirmar</button><button class="btn leve" data-volta>Voltar</button></div>`;
+    el.querySelectorAll("[data-v]").forEach((inp) => (inp.oninput = () => { ctx.partes[inp.dataset.v].v = lerValor(inp.value) || 0; $("[data-tot]", el).textContent = fmtR(total()); }));
+    el.querySelectorAll("[data-v]").forEach((inp) => (inp.onchange = () => { if (ctx.partes[inp.dataset.v].forma.startsWith("cartao:")) pintar(); }));
+    el.querySelectorAll("[data-fo]").forEach((sel) => (sel.onchange = () => { const p = ctx.partes[sel.dataset.fo]; p.forma = sel.value; if (!p.forma.startsWith("cartao:")) p.n = 1; pintar(); }));
+    el.querySelectorAll("[data-n]").forEach((sel) => (sel.onchange = () => { ctx.partes[sel.dataset.n].n = Number(sel.value); }));
+    el.querySelectorAll("[data-tira]").forEach((b) => (b.onclick = () => { ctx.partes.splice(Number(b.dataset.tira), 1); pintar(); }));
+    $("[data-mais]", el).onclick = () => { const usadas = new Set(ctx.partes.map((p) => p.forma)); const o = formas.find((x) => !usadas.has(x.v)) || formas[0]; ctx.partes.push({ v: 0, forma: o.v, n: 1 }); pintar(); };
+    $("[data-volta]", el).onclick = () => trocarCamada(() => abrirEditor(null, { fixo: f, ym: ctx.ym }));
+    $("[data-conf]", el).onclick = async () => {
+      if (ctx.partes.some((p) => !(p.v > 0))) return ($("[data-e]", el).textContent = "Coloque o valor de cada parte (ou tire a parte vazia).");
+      for (const p of ctx.partes) {
+        const [k, id] = p.forma.split(":");
+        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, fixo: f.id, fixoMes: ctx.ym };
+        if (k === "cartao" && p.n > 1) {
+          const cada = Math.floor(p.v / p.n), sobra = p.v - cada * p.n, g = novoId();
+          for (let i = 0; i < p.n; i++) S.d.lancs.push({ ...base, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(ctx.data, i), parc: { n: i + 1, t: p.n, g } });
+        } else S.d.lancs.push({ ...base, id: novoId(), valor: p.v, data: ctx.data });
+      }
+      await salvar(); fechar();
+      aviso(`Confirmado em ${ctx.partes.length} ${ctx.partes.length > 1 ? "formas" : "forma"}: ${fmtR(total())} em ${nome} de ${nomeMes(ctx.ym)}.`);
+      atualizarFundo(); desenhar();
+    };
+  };
+  pintar();
+}
+
 // Redesenha o que estiver por baixo depois de uma alteração
 function atualizarFundo() {
   setTimeout(() => {
@@ -2442,7 +2485,16 @@ function abrirEditor(l, opc = {}) {
     const podeLig = editando && !l.parc && (E.tipo === "despesa" || E.tipo === "receita") && S.d.fixos.some((f) => f.tipo === E.tipo);
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
-    box.innerHTML = pagoCom + parc + fat + lig;
+    const div = opc.fixo && !editando && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
+    box.innerHTML = pagoCom + parc + fat + lig + div;
+    const bdv = $("[data-dividir]", box);
+    if (bdv) bdv.onclick = () => {
+      const r = calc(), v = r.valor > 0 ? r.valor : opc.fixo.valor;
+      const p1 = { v, forma: E.cartao ? "cartao:" + E.cartao : "conta:" + E.conta, n: E.cartao ? E.parcelas || 1 : 1 };
+      const outra = S.d.contas.find((c) => "conta:" + c.id !== p1.forma);
+      const ctx = { fixo: opc.fixo, ym: opc.ym, tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, partes: [p1, { v: 0, forma: outra ? "conta:" + outra.id : p1.forma, n: 1 }] };
+      trocarCamada(() => abrirDividir(ctx));
+    };
     const bl = $("[data-lig]", box);
     if (bl) bl.onclick = async () => {
       const ym = E.data.slice(0, 7);
