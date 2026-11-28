@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.35";
+const VERSAO_APP = "3.36";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -673,7 +673,7 @@ function resumoMes(ym) {
   }
   for (const f of fixosPendentes(ym)) {
     if (f.tipo === "receita") r.recFalta += f.valor;
-    else if (fixoNaFaturaSeguinte(f, ym)) { r.desCartao += f.valor; fats.add(faturaDe(f.cartao, dataFixo(f, ym))); }
+    // fixo ainda não confirmado conta como "a pagar" do mês, mesmo se for no cartão: a parte "fatura" mostra só o que já foi lançado
     else r.desAPagar += f.valor;
   }
   r.recFalta += progAReceber(ym).reduce((t, x) => t + x.valor, 0);
@@ -1555,7 +1555,7 @@ function dadosGastos(P, det) {
   const fixos = P.int ? [] : P.meses.flatMap((ym) => fixosPendentes(ym).filter((f) => f.tipo === "despesa" && passa(f)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
   let pago = 0, aPagar = 0, cart = 0;
   for (const l of itens) { if (jaFoi(l)) pago += l.valor; else if (vaiPraFaturaSeguinte(l, l.data.slice(0, 7))) cart += l.valor; else aPagar += l.valor; }
-  for (const f of fixos) { if (fixoNaFaturaSeguinte(f, f.ym)) cart += f.valor; else aPagar += f.valor; }
+  for (const f of fixos) aPagar += f.valor; // fixo não confirmado: a pagar (a parte "fatura seguinte" é só do que já foi lançado)
   return { itens, fixos, total: pago + aPagar + cart, pago, aPagar, cart };
 }
 function relGastos(P, det) {
@@ -2144,7 +2144,7 @@ function verConsiderado(tipo, qual, ym) {
     const passa = (l) => ok ? jaFoi(l) : !jaFoi(l) && (!des || vaiPraFaturaSeguinte(l, ym) === cart);
     const lancs = S.d.lancs.filter((l) => l.tipo === tipo && l.data.startsWith(ym) && passa(l))
       .sort((x, y) => (ok ? y.data.localeCompare(x.data) : x.data.localeCompare(y.data)) || x.id.localeCompare(y.id));
-    const fixos = ok ? [] : fixosPendentes(ym).filter((f) => f.tipo === tipo && (!des || fixoNaFaturaSeguinte(f, ym) === cart));
+    const fixos = ok || cart ? [] : fixosPendentes(ym).filter((f) => f.tipo === tipo);
     const invOk = !des && ok ? S.d.lancs.filter((l) => l.tipo === "resg" && l.prog && l.data.startsWith(ym)).sort((x, y) => y.data.localeCompare(x.data)) : [];
     const invFalta = !des && !ok ? progAReceber(ym) : [];
     const total = lancs.reduce((t, l) => t + l.valor, 0) + fixos.reduce((t, f) => t + f.valor, 0) + invOk.reduce((t, l) => t + l.valor, 0) + invFalta.reduce((t, x) => t + x.valor, 0);
