@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.33";
+const VERSAO_APP = "3.34";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -366,15 +366,19 @@ function saldoConta(id, ate) {
 }
 
 function infoFatura(cid, ym) {
-  let total = 0, pago = 0, quitada = false; const itens = [];
+  let total = 0, pago = 0, cobre = 0; const itens = [], quitas = [];
   for (const l of S.d.lancs) {
     if (l.cartao !== cid) continue;
     if (l.tipo === "despesa" && faturaDoLanc(l) === ym) { total += l.valor; itens.push(l); }
-    if (l.tipo === "fatura" && l.fatura === ym) { pago += l.valor; if (l.quita) quitada = true; }
+    if (l.tipo === "fatura" && l.fatura === ym) { pago += l.valor; if (l.quita) quitas.push(l); }
   }
+  // "Paguei a fatura inteira" cobre o valor da fatura NAQUELE momento (quitaAte), mesmo se o banco cobrou um pouco diferente.
+  // Compra lançada depois na mesma fatura continua a pagar. Marcações antigas (sem quitaAte): se a fatura já tinha fechado
+  // quando pagou, cobre tudo; se ainda estava aberta, cobre só o valor pago.
+  for (const q of quitas) cobre = Math.max(cobre, q.quitaAte !== undefined ? q.quitaAte : faturaDe(cid, q.data) > ym ? Infinity : pago);
   itens.sort((a, b) => b.data.localeCompare(a.data));
-  // "quitada": a pessoa marcou que pagou a fatura inteira (mesmo que o valor do banco seja diferente do app)
-  return { total, pago, quitada, falta: quitada ? 0 : Math.max(0, total - pago), itens };
+  const coberto = Math.max(pago, cobre), falta = Math.max(0, total - coberto);
+  return { total, pago, quitada: quitas.length > 0 && falta === 0, falta, itens };
 }
 const vencimentoData = (cid, ym) => `${ym}-${p2(Math.min(cartao(cid).vencimento, new Date(...ym.split("-").map(Number), 0).getDate()))}`;
 
@@ -2124,7 +2128,7 @@ function abrirFaturasMes(mesIni) {
     el.querySelectorAll("[data-quitar]").forEach((b) => (b.onclick = async () => {
       const pg = S.d.lancs.filter((l) => l.tipo === "fatura" && l.cartao === b.dataset.quitar && l.fatura === ym).pop();
       if (!pg) return;
-      pg.quita = true; await salvar(); pintar(); desenhar(); aviso("Fatura marcada como paga. As compras dela saíram de “a pagar”.");
+      pg.quita = true; pg.quitaAte = infoFatura(b.dataset.quitar, ym).total; await salvar(); pintar(); desenhar(); aviso("Fatura marcada como paga. As compras dela saíram de “a pagar”. Compra lançada depois nesta fatura volta a aparecer como a pagar.");
     }));
   };
   pintar();
@@ -2174,7 +2178,7 @@ function verConsiderado(tipo, qual, ym) {
 }
 
 function pagarFatura(cid, ym, existente) {
-  const f = infoFatura(cid, ym);
+  const f = infoFatura(cid, ym), aberta = faturaDe(cid, hoje()) <= ym;
   const valorIni = existente ? existente.valor : f.falta;
   const el = abrirCamada(`<h2>${existente ? "Pagamento de fatura" : "Pagar fatura"}</h2>
     <p style="text-align:center;margin:-6px 0 16px;color:#555">${esc(cartao(cid).nome)} · fatura de ${nomeMes(ym)}<br>${!existente && f.pago && f.falta ? `Falta pagar: <b>${fmtR(f.falta)}</b><br><small>Total ${fmtR(f.total)} · já pago ${fmtR(Math.min(f.pago, f.total))}</small>` : `Total da fatura: <b>${fmtR(f.total)}</b>`}</p>
@@ -2182,7 +2186,8 @@ function pagarFatura(cid, ym, existente) {
       <label>Valor pago (R$)<input name="valor" inputmode="decimal" value="${valorIni ? nf2.format(valorIni / 100) : ""}" required></label>
       <div class="dois"><label>Pago com<select name="conta">${S.d.contas.map((c) => `<option value="${c.id}" ${existente && existente.conta === c.id ? "selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>
       <label>Data<input type="date" name="data" value="${existente ? existente.data : hoje()}" required></label></div>
-      <label class="marcar"><input type="checkbox" name="quita" ${!existente || existente.quita ? "checked" : ""}> Paguei a fatura inteira</label>
+      <label class="marcar"><input type="checkbox" name="quita" ${existente ? (existente.quita ? "checked" : "") : !aberta ? "checked" : ""}> Paguei a fatura inteira</label>
+      ${aberta ? `<p style="font-size:12.5px;color:#9A6B00;background:#FFF6E5;border-radius:10px;padding:8px 10px;margin:0 0 8px">Esta fatura ainda está aberta (fecha dia ${cartao(cid).fechamento}). Compras lançadas depois continuam a pagar.</p>` : ""}
       <p style="font-size:12.5px;color:#777;margin:-4px 0 10px">Marcado: todas as compras desta fatura passam a contar como pagas, mesmo se o valor do banco for um pouco diferente do app. Desmarque se pagou só uma parte.</p>
       <p class="erro" data-e></p>
       <div class="botoes"><button class="btn preto">${existente ? "Salvar" : "Confirmar pagamento"}</button>
@@ -2194,7 +2199,7 @@ function pagarFatura(cid, ym, existente) {
     if (!(v > 0)) return ($("[data-e]", el).textContent = "Digite um valor válido.");
     const l = existente || { id: novoId(), tipo: "fatura", cartao: cid, fatura: ym };
     Object.assign(l, { valor: v, conta: fm.conta.value, data: fm.data.value });
-    if (fm.quita.checked) l.quita = true; else delete l.quita;
+    if (fm.quita.checked) { l.quita = true; l.quitaAte = infoFatura(cid, ym).total; } else { delete l.quita; delete l.quitaAte; }
     if (!existente) S.d.lancs.push(l);
     await salvar(); fechar(); aviso(existente ? "Pagamento atualizado." : "Fatura paga. O valor saiu do saldo.");
     atualizarFundo();
