@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.36";
+const VERSAO_APP = "3.37";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -671,7 +671,7 @@ function resumoMes(ym) {
     } else if (l.tipo === "receita") { if (l.data <= hj) r.recOk += l.valor; else r.recFalta += l.valor; }
     else if (l.tipo === "resg" && l.prog) r.recOk += l.valor;
   }
-  for (const f of fixosPendentes(ym)) {
+  for (const f of [...fixosPendentes(ym), ...somaPendentes(ym)]) {
     if (f.tipo === "receita") r.recFalta += f.valor;
     // fixo ainda não confirmado conta como "a pagar" do mês, mesmo se for no cartão: a parte "fatura" mostra só o que já foi lançado
     else r.desAPagar += f.valor;
@@ -1234,7 +1234,7 @@ ${benefs.length ? `- Benefícios (VA/VR): ${R(benefs.reduce((t, c) => t + saldoC
   // fixos
   if (S.d.fixos.length) L.push(`FIXOS / RECORRENTES (valor atual; o que mudou nos últimos 3 meses)\n${S.d.fixos.filter((f) => !f.fim || f.fim > am).map((f) => {
     const a = valorFixoMes(f, somaMes(am, -3)), b = valorFixoMes(f, am), nome = esconder ? cat(f.cat).nome : f.nota || cat(f.cat).nome;
-    return `- ${f.tipo === "despesa" ? "Despesa" : "Receita"}: ${nome} · ${f.varia ? `valor médio ${R(f.valor)} · dia previsto ${f.dia} (até confirmar conta a média; confirmado, vale o valor real)` : `${R(f.valor)} · todo dia ${f.dia}`}${f.cartao && ehCart(f.cartao) ? ` · no cartão ${cartao(f.cartao).nome}` : ""}${!f.varia && a && b && a.v !== b.v ? ` · era ${R(a.v)} há 3 meses` : ""}`; }).join("\n")}\n`);
+    return `- ${f.tipo === "despesa" ? "Despesa" : "Receita"}: ${nome} · ${ehSoma(f) ? `sem valor fixo, vai somando as compras do mês · este mês até agora ${R(realFixoMes(f, am))} · previsão (média real dos últimos 2 meses) ${R(mediaSoma(f))}` : f.varia ? `valor médio ${R(f.valor)} · dia previsto ${f.dia} (até confirmar conta a média; confirmado, vale o valor real)` : `${R(f.valor)} · todo dia ${f.dia}`}${f.cartao && ehCart(f.cartao) ? ` · no cartão ${cartao(f.cartao).nome}` : ""}${!f.varia && a && b && a.v !== b.v ? ` · era ${R(a.v)} há 3 meses` : ""}`; }).join("\n")}\n`);
   // cartões
   if (S.d.cartoes.length) L.push(`CARTÕES DE CRÉDITO\n${S.d.cartoes.map((c) => {
     const fs = Array.from({ length: 9 }, (_, k) => somaMes(am, k - 5)).map((ym) => { const f = infoFatura(c.id, ym); return f.total ? `${nomeMesC(ym)} ${R(f.total)}${ym > am ? " (prevista)" : f.falta ? " (falta pagar " + R(f.falta) + ")" : " (paga)"}` : ""; }).filter(Boolean);
@@ -1552,7 +1552,7 @@ function dadosGastos(P, det) {
   const hj = hoje(), jaFoi = criarJaFoi(hj);
   const passa = (x) => passaGasto(x, det);
   const itens = S.d.lancs.filter((l) => l.tipo === "despesa" && naFaixa(l, P) && passa(l));
-  const fixos = P.int ? [] : P.meses.flatMap((ym) => fixosPendentes(ym).filter((f) => f.tipo === "despesa" && passa(f)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
+  const fixos = P.int ? [] : P.meses.flatMap((ym) => [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === "despesa" && passa(f)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
   let pago = 0, aPagar = 0, cart = 0;
   for (const l of itens) { if (jaFoi(l)) pago += l.valor; else if (vaiPraFaturaSeguinte(l, l.data.slice(0, 7))) cart += l.valor; else aPagar += l.valor; }
   for (const f of fixos) aPagar += f.valor; // fixo não confirmado: a pagar (a parte "fatura seguinte" é só do que já foi lançado)
@@ -1586,7 +1586,7 @@ function relGastos(P, det) {
       relGastos.ben = ben;
     }
     if (g.fixos.length) corpo += `<div class="box"><h3>Fixos ainda não confirmados<span>${fmt(somaV(g.fixos))}</span></h3>${g.fixos.map((f) => { const c = cat(f.cat);
-      return `<div class="rl"><span>${esc(f.nota || c.nome)}<small>${f.varia ? "média · " : ""}dia ${dataCurta(f.data)}</small></span><b class="num">${fmt(f.valor)}</b></div>`; }).join("")}</div>`;
+      return `<div class="rl"><span>${esc(f.nota || c.nome)}<small>${f.ehSomaPend ? `vai somando · previsão ${fmt(f.media)}, já foi ${fmt(f.real)}` : `${f.varia ? "média · " : ""}dia ${dataCurta(f.data)}`}</small></span><b class="num">${fmt(f.valor)}</b></div>`; }).join("")}</div>`;
   }
   return { k, corpo };
 }
@@ -1604,7 +1604,7 @@ function passaReceita(x, det) {
 function dadosReceitas(P, det) {
   const hj = hoje();
   const itens = S.d.lancs.filter((l) => l.tipo === "receita" && naFaixa(l, P) && passaReceita(l, det));
-  const fixos = P.int ? [] : P.meses.flatMap((ym) => fixosPendentes(ym).filter((f) => f.tipo === "receita" && passaReceita(f, det)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
+  const fixos = P.int ? [] : P.meses.flatMap((ym) => [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === "receita" && passaReceita(f, det)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
   const planosOk = det ? [] : S.d.lancs.filter((l) => l.tipo === "resg" && l.prog && naFaixa(l, P));
   const planosFalta = det || P.int ? [] : P.meses.flatMap((ym) => progAReceber(ym));
   const recebido = somaV(itens.filter((l) => l.data <= hj)) + somaV(planosOk);
@@ -1649,7 +1649,7 @@ function relReceitas(P, det) {
   }
   const falta = [...g.fixos, ...g.itens.filter((l) => l.data > hoje())].sort((a, b) => a.data.localeCompare(b.data));
   if (falta.length || g.planosFalta.length) corpo += `<div class="box"><h3>Ainda a receber<span>${fmt(g.aReceber)}</span></h3>${falta.map((x) => { const c = cat(x.cat);
-      return `<div class="rl"><span>${esc(x.nota || c.nome)}<small>${x.inicio !== undefined ? `${x.varia ? "média · " : ""}fixo · ` : ""}dia ${dataCurta(x.data)}</small></span><b class="num">${fmt(x.valor)}</b></div>`; }).join("")}
+      return `<div class="rl"><span>${esc(x.nota || c.nome)}<small>${x.ehSomaPend ? "vai somando · " : x.inicio !== undefined ? `${x.varia ? "média · " : ""}fixo · ` : ""}dia ${dataCurta(x.data)}</small></span><b class="num">${fmt(x.valor)}</b></div>`; }).join("")}
     ${g.planosFalta.map((x) => `<div class="rl"><span>${esc(x.inv.nome)}<small>${x.rot} · ${x.atrasada ? "atrasada" : `dia ${dataCurta(x.data)}`}</small></span><b class="num">${fmt(x.valor)}</b></div>`).join("")}</div>`;
   return { k, corpo };
 }
@@ -1845,7 +1845,31 @@ function relInv(P, det) {
 
 /* --- Fixos (recorrentes) no comparativo --- */
 // Valor de um fixo num mês: o que foi confirmado; se ainda não, o valor cadastrado (previsto)
+// "Vai somando" (f.varia === "soma"): sem valor nem dia. Cada lançamento ligado soma no mês.
+// Previsão = média real dos 2 meses completos antes do mês atual (só os meses desde o começo dele).
+const ehSoma = (f) => f && f.varia === "soma";
+const realFixoMes = (f, ym) => somaV(S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym));
+function mediaSoma(f) {
+  const am = mesAtual(), ms = [somaMes(am, -1), somaMes(am, -2)].filter((m) => m >= f.inicio && (!f.fim || m < f.fim));
+  return ms.length ? Math.round(ms.reduce((t, m) => t + realFixoMes(f, m), 0) / ms.length) : 0;
+}
+// O que ainda falta até a previsão (mês atual e próximos): entra no "a pagar", como um fixo ainda não confirmado
+function somaPendentes(ym) {
+  const am = mesAtual();
+  if (ym < am) return [];
+  return S.d.fixos.filter((f) => ehSoma(f) && f.inicio <= ym && (!f.fim || ym < f.fim)).map((f) => {
+    const md = mediaSoma(f), real = realFixoMes(f, ym);
+    return { ...f, dia: ym === am ? Number(hoje().slice(8)) : 1, valor: Math.max(0, md - real), media: md, real, ehSomaPend: true };
+  }).filter((x) => x.valor > 0);
+}
 function valorFixoMes(f, ym) {
+  if (ehSoma(f)) {
+    if (!(f.inicio <= ym && (!f.fim || ym < f.fim))) { const r = realFixoMes(f, ym); return r ? { v: r, st: "ok" } : null; }
+    const am = mesAtual(), real = realFixoMes(f, ym);
+    if (ym < am) return { v: real, st: "ok" };
+    const md = mediaSoma(f);
+    return real >= md ? { v: real, st: ym === am ? "ok" : "prev", real } : { v: md, st: "prev", real };
+  }
   const ls = S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym);
   if (ls.length) return { v: somaV(ls), st: "ok" };
   if (S.d.pulados.includes(f.id + "|" + ym)) return { v: 0, st: "pulou" };
@@ -1890,7 +1914,7 @@ function relFixos(P, det) {
       if (!va && !vb) continue;
       const a = va && va.st !== "pulou" ? va.v : (va ? 0 : null), b = vb && vb.st !== "pulou" ? vb.v : (vb ? 0 : null);
       const c = cat(f.cat), nome = f.nota || c.nome;
-      linhas.push(`<div class="lvs" data-det="fx:${f.id}"><span class="bo-l">${bola(c.icone, c.cor)}</span><span class="n">${esc(nome)}${f.varia ? `<small class="lvs-v">média · dia ${f.dia}</small>` : ""}</span>
+      linhas.push(`<div class="lvs" data-det="fx:${f.id}"><span class="bo-l">${bola(c.icone, c.cor)}</span><span class="n">${esc(nome)}${ehSoma(f) ? `<small class="lvs-v">vai somando</small>` : f.varia ? `<small class="lvs-v">média · dia ${f.dia}</small>` : ""}</span>
         <span class="a num">${a === null ? "—" : va.st === "pulou" ? "pulou" : fmt(a)}</span><b class="num ${vb && vb.st === "prev" ? "cinza" : ""}">${b === null ? "—" : vb.st === "pulou" ? "pulou" : fmt(b)}</b>${chip(va && va.st === "pulou" ? 0 : a, vb && vb.st === "pulou" ? null : b, tipo)}</div>`);
       const A = a || 0, B = b || 0, d = B - A;
       if (f.varia && vb && vb.st === "prev") continue; // ainda é a média: não compara
@@ -1921,15 +1945,15 @@ function relUmFixo(P, f) {
   if (!f) return { k: "", corpo: `<p class="vazio">Recorrente não encontrado.</p>` };
   const am = mesAtual(), varios = variosMeses(P), ref = P.mes || (P.meses.includes(am) ? am : P.meses[P.meses.length - 1]);
   const meses = varios ? P.meses : Array.from({ length: 6 }, (_, i) => somaMes(ref, i - 5));
-  const rows = cortarInicio(meses.map((m) => { const x = valorFixoMes(f, m); return { m, v: x ? x.v : 0, st: x ? x.st : "" }; }), [{ k: "v" }]).filter((x) => x.st || x.m >= f.inicio);
+  const rows = cortarInicio(meses.map((m) => { const x = valorFixoMes(f, m); return { m, v: x ? x.v : 0, st: x ? x.st : "", r: x && x.real ? x.real : 0 }; }), [{ k: "v" }]).filter((x) => x.st || x.m >= f.inicio);
   const c = cat(f.cat), real = rows.filter((x) => x.st), md = mediaMeses(rows.filter((x) => x.st && x.st !== "pulou"), "v");
   const xr = valorFixoMes(f, ref);
-  const stTxt = (st) => (st === "ok" ? "real" : st === "prev" ? (f.varia ? "média" : "previsto") : st === "pulou" ? "pulou" : "—");
+  const stTxt = (st) => (st === "ok" ? "real" : st === "prev" ? (ehSoma(f) ? "média de 2 meses" : f.varia ? "média" : "previsto") : st === "pulou" ? "pulou" : "—");
   const k = `<div class="rvd rvd-l"><div><small>${esc(f.nota || c.nome)}${varios ? " · média por mês" : ` · ${mesCurto(ref)}.`}</small><b class="num ${f.tipo === "receita" ? "vd" : ""}">${fmt(varios ? md : xr ? xr.v : 0)}</b></div></div>
-    <div class="livre-pct">${varios ? `no período: ${fmt(real.reduce((t, x) => t + x.v, 0))}` : xr ? stTxt(xr.st) : "fora do período do recorrente"} · ${f.tipo === "receita" ? "receita" : "despesa"} ${f.varia ? `com valor previsto (média ${fmt(f.valor)})` : `fixa de ${fmt(f.valor)}`}</div>`;
-  let corpo = `<div class="box"><table class="ano"><tr><th>Mês</th><th>Valor</th><th>Situação</th></tr>${rows.map((x) => `<tr class="${x.m === am ? "atual" : ""}" data-irmes="${x.m}"><td>${mesCurto(x.m)}${x.m.slice(0, 4) !== am.slice(0, 4) ? "/" + x.m.slice(2, 4) : ""}</td><td class="num ${x.st === "prev" ? "cz" : ""}">${x.st && x.st !== "pulou" ? fmt(x.v) : "—"}</td><td>${stTxt(x.st)}</td></tr>`).join("")}
+    <div class="livre-pct">${varios ? `no período: ${fmt(real.reduce((t, x) => t + x.v, 0))}` : xr ? stTxt(xr.st) : "fora do período do recorrente"} · ${f.tipo === "receita" ? "receita" : "despesa"} ${ehSoma(f) ? `que vai somando (média de 2 meses ${fmt(mediaSoma(f))})` : f.varia ? `com valor previsto (média ${fmt(f.valor)})` : `fixa de ${fmt(f.valor)}`}</div>`;
+  let corpo = `<div class="box"><table class="ano"><tr><th>Mês</th><th>Valor</th><th>Situação</th></tr>${rows.map((x) => `<tr class="${x.m === am ? "atual" : ""}" data-irmes="${x.m}"><td>${mesCurto(x.m)}${x.m.slice(0, 4) !== am.slice(0, 4) ? "/" + x.m.slice(2, 4) : ""}</td><td class="num ${x.st === "prev" ? "cz" : ""}">${x.st && x.st !== "pulou" ? fmt(x.v) : "—"}</td><td>${(ehSoma(f) && x.st === "prev" && x.r ? `já foi ${fmt(x.r)} · ${stTxt(x.st)}` : stTxt(x.st))}</td></tr>`).join("")}
     <tr class="tot"><td>Média</td><td class="num">${fmt(md)}</td><td></td></tr></table></div>
-    <div class="box"><h3>Como está cadastrado</h3>${linhaValor(f.varia ? "Valor médio" : "Valor", fmt(f.valor))}${linhaValor(f.varia ? "Dia previsto" : "Todo dia", String(f.dia))}
+    <div class="box"><h3>Como está cadastrado</h3>${ehSoma(f) ? `${linhaValor("Tipo", "Vai somando")}${linhaValor("Previsão", fmt(mediaSoma(f)), "", "média real dos últimos 2 meses")}` : `${linhaValor(f.varia ? "Valor médio" : "Valor", fmt(f.valor))}${linhaValor(f.varia ? "Dia previsto" : "Todo dia", String(f.dia))}`}
       ${linhaValor("Começa em", nomeMes(f.inicio))}${f.fim ? linhaValor("Último mês", nomeMes(somaMes(f.fim, -1))) : ""}
       ${linhaValor(f.tipo === "receita" ? "Entra em" : "Pago com", esc(temCartao(f.cartao) ? cartao(f.cartao).nome : (S.d.contas.find((x) => x.id === f.conta) || { nome: "—" }).nome))}</div>
     <button class="btn contorno" style="margin-top:12px" data-editfixo="${f.id}">Editar recorrente</button>`;
@@ -1952,7 +1976,7 @@ function opcoesDetalhe(rel) {
     { valor: "fixas", rotulo: "Só fixas", icone: "repeat", sub: "Salário, vales…", grupo: "Tipo de receita" }, { valor: "avulsas", rotulo: "Só avulsas", icone: "plus", sub: "Extras, vendas, reembolsos…", grupo: "Tipo de receita" },
     ...cats("receita"), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "fixos") return [{ valor: "", rotulo: "Receitas e despesas", icone: "repeat", sub: "Receitas fixas − despesas fixas = livre" }, { valor: "des", rotulo: "Só despesas fixas", icone: "receipt" }, { valor: "rec", rotulo: "Só receitas fixas", icone: "trending-up" },
-    ...S.d.fixos.map((f) => ({ valor: "fx:" + f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, sub: `${f.tipo === "receita" ? "receita" : "despesa"} · ${f.varia ? "média " : ""}${fmtR(f.valor)}`, grupo: "Um recorrente" }))];
+    ...S.d.fixos.map((f) => ({ valor: "fx:" + f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, sub: `${f.tipo === "receita" ? "receita" : "despesa"} · ${ehSoma(f) ? `vai somando · média ${fmtR(mediaSoma(f))}` : `${f.varia ? "média " : ""}${fmtR(f.valor)}`}`, grupo: "Um recorrente" }))];
   if (rel === "es") return [{ valor: "", rotulo: "Todas as contas", icone: "wallet" }, ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket" }] : []), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "cartoes") return [{ valor: "", rotulo: "Todos os cartões", icone: "credit-card" }, ...S.d.cartoes.map((c) => ({ valor: c.id, rotulo: c.nome, icone: "credit-card", grupo: "Um cartão" }))];
   return [{ valor: "", rotulo: "Todos os investimentos", icone: "piggy-bank" }, ...S.d.invest.map((i) => ({ valor: i.id, rotulo: i.nome, icone: i.icone, sub: i.tipo, grupo: "Um investimento" }))];
@@ -2144,7 +2168,7 @@ function verConsiderado(tipo, qual, ym) {
     const passa = (l) => ok ? jaFoi(l) : !jaFoi(l) && (!des || vaiPraFaturaSeguinte(l, ym) === cart);
     const lancs = S.d.lancs.filter((l) => l.tipo === tipo && l.data.startsWith(ym) && passa(l))
       .sort((x, y) => (ok ? y.data.localeCompare(x.data) : x.data.localeCompare(y.data)) || x.id.localeCompare(y.id));
-    const fixos = ok || cart ? [] : fixosPendentes(ym).filter((f) => f.tipo === tipo);
+    const fixos = ok || cart ? [] : [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === tipo);
     const invOk = !des && ok ? S.d.lancs.filter((l) => l.tipo === "resg" && l.prog && l.data.startsWith(ym)).sort((x, y) => y.data.localeCompare(x.data)) : [];
     const invFalta = !des && !ok ? progAReceber(ym) : [];
     const total = lancs.reduce((t, l) => t + l.valor, 0) + fixos.reduce((t, f) => t + f.valor, 0) + invOk.reduce((t, l) => t + l.valor, 0) + invFalta.reduce((t, x) => t + x.valor, 0);
@@ -2156,8 +2180,8 @@ function verConsiderado(tipo, qual, ym) {
       ? `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>até hoje (${dataCurta(hj)})</b>.${des ? "" : " Inclui as parcelas de investimentos/empréstimos recebidas no mês."}${des ? " Compras no cartão só entram aqui depois que a fatura delas for paga." : ""}`
       : `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>depois de hoje (${dataCurta(hj)})</b>${des ? ", como parcelas futuras," : ""} e os <b>fixos ainda não confirmados</b> do mês${S.d.fixos.some((f) => f.varia) ? " (os de valor previsto entram pela média)" : ""}.${des ? "" : " Inclui as <b>parcelas de investimentos/empréstimos</b> ainda não recebidas (e as atrasadas)."}${des ? " Inclui as <b>compras no cartão cuja fatura vence neste mês</b> e ainda não foi paga. As que vão para faturas seguintes ficam separadas, com o ícone do cartão." : ""}`;
     const secao = (rot, v, html) => html ? `<div class="dia-cab"><span>${rot}</span><span class="num">${fmt(v)}</span></div>${html}` : "";
-    const htmlFixos = fixos.map((f) => { const c = cat(f.cat); return `<div class="item pendente"><button class="pend-abrir" data-fixo="${f.id}">${bola(c.icone, c.cor)}
-        <span class="meio"><div>${esc(f.nota || c.nome)}</div><small>dia ${dataCurta(dataFixo(f, ym))} · ${ic("repeat")}${f.varia ? "Média a confirmar" : "Fixo a confirmar"}${f.cartao ? " · " + esc(cartao(f.cartao).nome) : ""}</small></span>
+    const htmlFixos = fixos.map((f) => { const c = cat(f.cat); return `<div class="item pendente"><button class="pend-abrir" ${f.ehSomaPend ? "" : `data-fixo="${f.id}"`}>${bola(c.icone, c.cor)}
+        <span class="meio"><div>${esc(f.nota || c.nome)}</div><small>${f.ehSomaPend ? `${ic("repeat")}Vai somando · previsão ${fmt(f.media)}, já foi ${fmt(f.real)}` : `dia ${dataCurta(dataFixo(f, ym))} · ${ic("repeat")}${f.varia ? "Média a confirmar" : "Fixo a confirmar"}`}${f.cartao ? " · " + esc(cartao(f.cartao).nome) : ""}</small></span>
         <span class="val num">${des ? "- " : "+ "}${fmt(f.valor)}</span></button></div>`; }).join("");
     $("[data-considc]", el).innerHTML = `<h2>${titulo}</h2>
       <p style="text-align:center;color:#777;margin:-6px 0 4px;font-size:14px">${nomeMes(ym)}</p>
@@ -2491,7 +2515,7 @@ function abrirEditor(l, opc = {}) {
     const parc = podeParc ? `<button class="chip" data-parc>${E.parcelas}x</button>` : "";
     const fatAuto = E.cartao ? faturaDe(E.cartao, E.data) : null, fatSel = E.fatMes || fatAuto;
     const fat = E.cartao ? `<button class="chip ${E.fatMes ? "cartao" : ""}" data-fat>${ic("calendar")}<span>Fatura ${MES3[Number(fatSel.slice(5)) - 1].replace(".", "")} · vence ${dataCurta(vencimentoData(E.cartao, fatSel))}</span></button>` : "";
-    const podeLig = editando && !l.parc && (E.tipo === "despesa" || E.tipo === "receita") && S.d.fixos.some((f) => f.tipo === E.tipo);
+    const podeLig = (editando ? !l.parc : !opc.fixo && !E.repetir) && (E.tipo === "despesa" || E.tipo === "receita") && S.d.fixos.some((f) => f.tipo === E.tipo);
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
     const div = opc.fixo && !editando && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
@@ -2508,11 +2532,12 @@ function abrirEditor(l, opc = {}) {
     if (bl) bl.onclick = async () => {
       const ym = E.data.slice(0, 7);
       const ops = [{ valor: "-", rotulo: "Não é de um recorrente", icone: "x", sub: "Lançamento avulso" },
-        ...S.d.fixos.filter((f) => f.tipo === E.tipo).map((f) => { const ja = S.d.lancs.some((x) => x.fixo === f.id && x.id !== l.id && (x.fixoMes || x.data.slice(0, 7)) === ym);
-          return { valor: f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, grupo: "Ligar a um recorrente", sub: `conta como ${f.nota || cat(f.cat).nome} de ${nomeMes(ym)}${ja ? " · esse mês já tem um lançamento dele: os dois vão somar" : ""}` }; })];
+        ...S.d.fixos.filter((f) => f.tipo === E.tipo).map((f) => { const ja = !ehSoma(f) && S.d.lancs.some((x) => x.fixo === f.id && (!l || x.id !== l.id) && (x.fixoMes || x.data.slice(0, 7)) === ym);
+          return { valor: f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, grupo: "Ligar a um recorrente", sub: ehSoma(f) ? `vai somando · ${nomeMes(ym)} até agora ${fmt(realFixoMes(f, ym))} · média ${fmt(mediaSoma(f))}` : `conta como ${f.nota || cat(f.cat).nome} de ${nomeMes(ym)}${ja ? " · esse mês já tem um lançamento dele: os dois vão somar" : ""}` }; })];
       const v = await escolher("Este lançamento é de um recorrente?", ops, E.lig || "-");
       if (!v) return;
       E.lig = v === "-" ? "" : v;
+      if (E.lig && !editando) E.repetir = 0;
       pintarChips();
     };
     const bf = $("[data-fat]", box);
@@ -2560,7 +2585,7 @@ function abrirEditor(l, opc = {}) {
   const fixoLigado = () => (editando && E.lig ? fixoPorId(E.lig) : null);
   function pintarRepetir() {
     const fx = fixoLigado();
-    const pode = !opc.fixo && E.tipo !== "transf" && E.tipo !== "invest" && E.parcelas === 1 && !(editando && l.parc);
+    const pode = !opc.fixo && !(!editando && E.lig) && E.tipo !== "transf" && E.tipo !== "invest" && E.parcelas === 1 && !(editando && l.parc);
     btRep.hidden = !pode && !fx;
     btRep.classList.toggle("ativo", !!E.repetir || !!fx);
     btRep.innerHTML = `${ic("repeat")}<span>${fx ? "Recorrente" : txtRep(E.repetir)}</span>`;
@@ -2717,12 +2742,13 @@ function abrirEditor(l, opc = {}) {
     } else if (parcelado) {
       const n = E.parcelas, cada = Math.floor(r.valor / n), sobra = r.valor - cada * n, g = novoId();
       // confirmando um recorrente: todas as parcelas ficam ligadas a ele no mês da compra (o fixo daquele mês = a compra inteira)
-      const lig = opc.fixo ? { fixo: opc.fixo.id, fixoMes: opc.ym } : {};
+      const lig = opc.fixo ? { fixo: opc.fixo.id, fixoMes: opc.ym } : E.lig && (fixoPorId(E.lig) || {}).tipo === E.tipo ? { fixo: E.lig, fixoMes: E.data.slice(0, 7) } : {};
       for (let i = 0; i < n; i++) S.d.lancs.push({ ...base, ...lig, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(E.data, i), parc: { n: i + 1, t: n, g }, ...(base.fatMes ? { fatMes: somaMes(base.fatMes, i) } : {}) });
       msg = opc.fixo ? `Confirmado em ${n}x de ${fmtR(cada)} no cartão. Nos fixos de ${nomeMes(opc.ym)} conta a compra inteira.` : E.tipo === "receita" ? `Receita lançada em ${n}x de ${fmtR(cada)}, uma por mês.` : `Lançado no cartão em ${n}x. Não saiu do saldo.`;
     } else {
       const novo = { ...base, id: novoId() };
       if (opc.fixo) { novo.fixo = opc.fixo.id; novo.fixoMes = opc.ym; msg = "Confirmado."; }
+      else if (E.lig && (fixoPorId(E.lig) || {}).tipo === base.tipo) { const fx = fixoPorId(E.lig); novo.fixo = fx.id; novo.fixoMes = E.data.slice(0, 7); msg = ehSoma(fx) ? `Somado em ${fx.nota || cat(fx.cat).nome}: ${nomeMes(novo.fixoMes)} vai em ${fmtR(realFixoMes(fx, novo.fixoMes) + base.valor)}.` : `Lançado em ${fx.nota || cat(fx.cat).nome} de ${nomeMes(novo.fixoMes)}.`; }
       else if (E.repetir) {
         const f = { id: novoId(), tipo: base.tipo, cat: base.cat, valor: base.valor, nota: base.nota, conta: base.conta, cartao: base.cartao, dia: Number(E.data.slice(8)), inicio: E.data.slice(0, 7) };
         if (E.repetir > 0) f.fim = somaMes(f.inicio, E.repetir);
@@ -3560,7 +3586,7 @@ function dataFixo(f, ym) {
 // Fixos que ainda não foram confirmados (nem pulados) no mês
 function fixosPendentes(ym) {
   return S.d.fixos
-    .filter((f) => f.inicio <= ym && (!f.fim || ym < f.fim) && !S.d.pulados.includes(f.id + "|" + ym) && !S.d.lancs.some((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym))
+    .filter((f) => !ehSoma(f) && f.inicio <= ym && (!f.fim || ym < f.fim) && !S.d.pulados.includes(f.id + "|" + ym) && !S.d.lancs.some((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym))
     .sort((a, b) => a.dia - b.dia);
 }
 // Confirmar = já paguei/recebi. Pergunta a data, porque normalmente é antes ou depois do vencimento.
@@ -3598,7 +3624,7 @@ function gerirFixos() {
       <p style="text-align:center;color:#666;margin:-6px 0 10px;font-size:14px">Aparecem todo mês no Início para você confirmar com um toque. Crie aqui ou toque em <b>↻ Recorrente</b> ao adicionar ou editar um lançamento.</p>
       <button class="btn preto" data-novofixo style="margin-bottom:10px">${ic("plus")}Novo recorrente</button>
       <div class="lista-escolha">${S.d.fixos.length ? S.d.fixos.map((f) => `<button data-e="${f.id}">${bola(cat(f.cat).icone, cat(f.cat).cor)}
-        <span>${esc(f.nota || cat(f.cat).nome)}<br><small style="color:#777">${f.tipo === "receita" ? "Receita" : "Despesa"} · ${f.varia ? `dia ${f.dia} previsto` : `todo dia ${f.dia}`}${f.fim ? ` até ${nomeMes(somaMes(f.fim, -1))}` : ""} · ${f.varia ? `média ${fmtR(f.valor)}` : fmtR(f.valor)}${f.cartao ? " · " + esc(cartao(f.cartao).nome) : ""}</small></span><span class="ok">${ic("pencil")}</span></button>`).join("")
+        <span>${esc(f.nota || cat(f.cat).nome)}<br><small style="color:#777">${f.tipo === "receita" ? "Receita" : "Despesa"} · ${ehSoma(f) ? "vai somando" : f.varia ? `dia ${f.dia} previsto` : `todo dia ${f.dia}`}${f.fim ? ` até ${nomeMes(somaMes(f.fim, -1))}` : ""} · ${ehSoma(f) ? `média de 2 meses ${fmtR(mediaSoma(f))}` : f.varia ? `média ${fmtR(f.valor)}` : fmtR(f.valor)}${f.cartao ? " · " + esc(cartao(f.cartao).nome) : ""}</small></span><span class="ok">${ic("pencil")}</span></button>`).join("")
         : `<p class="vazio" style="padding:24px">Nenhum lançamento fixo ainda.</p>`}</div>`;
     el.querySelectorAll("[data-e]").forEach((b) => (b.onclick = () => editarFixo(fixoPorId(b.dataset.e), pintar)));
     $("[data-novofixo]", el).onclick = () => novoFixo(pintar);
@@ -3607,20 +3633,27 @@ function gerirFixos() {
 }
 
 // Escolha "valor e data fixos / valor e data previstos (média)" (novo e editar recorrente)
-const htmlModoFixo = (f = {}) => `<div class="fx-modo"><div class="alternar"><button type="button" data-vm="" class="${f.varia ? "" : "ativo"}">Valor e data fixos</button><button type="button" data-vm="1" class="${f.varia ? "ativo" : ""}">Valor e data previstos</button></div></div>`;
+const htmlModoFixo = (f = {}) => { const v = f.varia === "soma" ? "soma" : f.varia ? "media" : ""; return `<div class="fx-modo"><div class="fx-tipos">
+  <button type="button" data-vm="" class="${v === "" ? "ativo" : ""}"><b>Valor e data fixos</b><small>aluguel, salário, parcela</small></button>
+  <button type="button" data-vm="media" class="${v === "media" ? "ativo" : ""}"><b>Valor e data previstos</b><small>compras do mês (média que você define)</small></button>
+  <button type="button" data-vm="soma" class="${v === "soma" ? "ativo" : ""}"><b>Sem valor previsto, vai somando</b><small>frutas, legumes, lanches… cada compra soma</small></button></div></div>`; };
 function ligarModoFixo(el, f = {}) {
-  const m = { varia: f.varia ? "1" : "" };
+  const m = { varia: f.varia === "soma" ? "soma" : f.varia ? "media" : "" };
   const pintar = () => {
     el.querySelectorAll("[data-vm]").forEach((b) => b.classList.toggle("ativo", b.dataset.vm === m.varia));
-    $("[data-rotvalor]", el).firstChild.textContent = m.varia ? "Valor médio (R$)" : "Valor (R$)";
-    $("[data-rotdia]", el).firstChild.textContent = m.varia ? "Dia previsto" : "Todo dia";
-    $("[data-dicafx]", el).innerHTML = m.varia
-      ? "Conta como fixo pelo valor médio até você confirmar. Ao confirmar, você corrige o <b>valor e a data reais</b>, e daí em diante vale o real. Só conta o que for confirmado por ele: o resto da categoria continua como gasto geral."
+    const soma = m.varia === "soma", lv = $("[data-rotvalor]", el), ld = $("[data-rotdia]", el);
+    lv.hidden = ld.hidden = soma;
+    lv.querySelector("input").required = !soma;
+    lv.firstChild.textContent = m.varia === "media" ? "Valor médio (R$)" : "Valor (R$)";
+    ld.firstChild.textContent = m.varia === "media" ? "Dia previsto" : "Todo dia";
+    $("[data-dicafx]", el).innerHTML = soma
+      ? "Não tem valor nem dia: <b>cada compra que você ligar a ele soma no mês</b> (botão “É de um recorrente?” ao lançar). Não aparece para confirmar. Conta como despesa fixa: nos próximos meses, pela <b>média real dos últimos 2 meses</b>; no mês atual, o que já foi ou a média, o que for maior."
+      : m.varia ? "Conta como fixo pelo valor médio até você confirmar. Ao confirmar, você corrige o <b>valor e a data reais</b>, e daí em diante vale o real. Só conta o que for confirmado por ele: o resto da categoria continua como gasto geral."
       : "Todo mês ele aparece no Início no dia escolhido. Só entra no saldo quando você confirma.";
   };
   el.querySelectorAll("[data-vm]").forEach((b) => (b.onclick = () => { m.varia = b.dataset.vm; pintar(); }));
   pintar();
-  return () => (m.varia ? "media" : null);
+  return () => m.varia || null;
 }
 
 // Criar um recorrente direto pela lista (sem lançar nada agora)
@@ -3660,8 +3693,8 @@ function novoFixo(depois) {
   pintarOpcoes();
   f.onsubmit = async (e) => {
     e.preventDefault();
-    const v = lerValor(f.valor.value);
-    if (!(v > 0)) return ($("[data-e]", el).textContent = "Digite um valor válido.");
+    const somaSel = $("[data-vm].ativo", el).dataset.vm === "soma", v = somaSel ? 0 : lerValor(f.valor.value);
+    if (!somaSel && !(v > 0)) return ($("[data-e]", el).textContent = "Digite um valor válido.");
     if (!f.cat.value) return ($("[data-e]", el).textContent = "Escolha uma categoria.");
     const [k, id] = f.onde.value.split(":");
     const vr = modo();
@@ -3671,7 +3704,7 @@ function novoFixo(depois) {
     if (n > 0) novo.fim = somaMes(novo.inicio, n);
     S.d.fixos.push(novo);
     await salvar(); fechar();
-    aviso(vr ? `Recorrente criado: aparece todo dia ${novo.dia} com a média de ${fmtR(v)}. Ao confirmar, você coloca o valor e a data reais.` : `Recorrente criado: aparece todo dia ${novo.dia}${novo.fim ? `, até ${nomeMes(somaMes(novo.fim, -1))}` : ""}.`);
+    aviso(vr === "soma" ? `Recorrente criado: ao lançar uma compra, toque em “É de um recorrente?” e escolha ${novo.nota || cat(novo.cat).nome}. Cada compra soma no mês.` : vr ? `Recorrente criado: aparece todo dia ${novo.dia} com a média de ${fmtR(v)}. Ao confirmar, você coloca o valor e a data reais.` : `Recorrente criado: aparece todo dia ${novo.dia}${novo.fim ? `, até ${nomeMes(somaMes(novo.fim, -1))}` : ""}.`);
     setTimeout(() => { depois && depois(); atualizarFundo(); }, 0);
   };
 }
@@ -3693,9 +3726,8 @@ function editarFixo(f, depois) {
   const modo = ligarModoFixo(el, f);
   $("[data-f]", el).onsubmit = async (e) => {
     e.preventDefault();
-    const fm = e.target, v = lerValor(fm.valor.value);
-    if (!(v > 0)) return ($("[data-e]", el).textContent = "Digite um valor válido.");
-    const vr = modo(), ini = fm.inicio.value;
+    const fm = e.target, vr = modo(), v = vr === "soma" ? 0 : lerValor(fm.valor.value), ini = fm.inicio.value;
+    if (vr !== "soma" && !(v > 0)) return ($("[data-e]", el).textContent = "Digite um valor válido.");
     if (f.fim && ini >= f.fim) return ($("[data-e]", el).textContent = `Ele termina em ${nomeMes(somaMes(f.fim, -1))}: o começo tem que ser antes.`);
     Object.assign(f, { nota: fm.nota.value.trim(), valor: v, dia: Number(fm.dia.value), cat: fm.cat.value, inicio: ini });
     if (vr) f.varia = vr; else delete f.varia;
