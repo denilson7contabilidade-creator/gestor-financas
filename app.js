@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.37";
+const VERSAO_APP = "3.38";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -619,7 +619,7 @@ function telaCodigo(codigo, novaConta) {
 // Ordem dos cartões e benefícios: o último usado primeiro, depois pelo uso mais recente.
 // Conta a data da compra (parcelada: só a 1ª parcela) até hoje; no mesmo dia, o lançado por último. Nunca usados: o mais novo primeiro.
 function ordenarPorUso() {
-  for (const f of S.d.fixos) if (f.varia === "varias") f.varia = "media"; // recorrentes "sem data e valor fixos" da 3.27 viram "valor e data previstos"
+  for (const f of S.d.fixos) { if (f.varia === "varias") f.varia = "media"; if (f.varia === "soma" && (f.conta || f.cartao)) { f.conta = null; f.cartao = null; } } // recorrentes "sem data e valor fixos" da 3.27 viram "valor e data previstos"
   const hj = hoje(), uso = {};
   S.d.lancs.forEach((l, i) => {
     if (l.tipo !== "despesa" || l.data > hj || (l.parc && l.parc.n !== 1)) return;
@@ -1955,7 +1955,7 @@ function relUmFixo(P, f) {
     <tr class="tot"><td>Média</td><td class="num">${fmt(md)}</td><td></td></tr></table></div>
     <div class="box"><h3>Como está cadastrado</h3>${ehSoma(f) ? `${linhaValor("Tipo", "Vai somando")}${linhaValor("Previsão", fmt(mediaSoma(f)), "", "média real dos últimos 2 meses")}` : `${linhaValor(f.varia ? "Valor médio" : "Valor", fmt(f.valor))}${linhaValor(f.varia ? "Dia previsto" : "Todo dia", String(f.dia))}`}
       ${linhaValor("Começa em", nomeMes(f.inicio))}${f.fim ? linhaValor("Último mês", nomeMes(somaMes(f.fim, -1))) : ""}
-      ${linhaValor(f.tipo === "receita" ? "Entra em" : "Pago com", esc(temCartao(f.cartao) ? cartao(f.cartao).nome : (S.d.contas.find((x) => x.id === f.conta) || { nome: "—" }).nome))}</div>
+      ${linhaValor(f.tipo === "receita" ? "Entra em" : "Pago com", ehSoma(f) ? "varia (cada compra diz)" : esc(temCartao(f.cartao) ? cartao(f.cartao).nome : (S.d.contas.find((x) => x.id === f.conta) || { nome: "—" }).nome))}</div>
     <button class="btn contorno" style="margin-top:12px" data-editfixo="${f.id}">Editar recorrente</button>`;
   return { k, corpo };
 }
@@ -3643,6 +3643,7 @@ function ligarModoFixo(el, f = {}) {
     el.querySelectorAll("[data-vm]").forEach((b) => b.classList.toggle("ativo", b.dataset.vm === m.varia));
     const soma = m.varia === "soma", lv = $("[data-rotvalor]", el), ld = $("[data-rotdia]", el);
     lv.hidden = ld.hidden = soma;
+    const on = $("[data-onde]", el); if (on) on.closest("label").hidden = soma; // vai somando: cada compra diz onde foi paga
     lv.querySelector("input").required = !soma;
     lv.firstChild.textContent = m.varia === "media" ? "Valor médio (R$)" : "Valor (R$)";
     ld.firstChild.textContent = m.varia === "media" ? "Dia previsto" : "Todo dia";
@@ -3700,6 +3701,7 @@ function novoFixo(depois) {
     const vr = modo();
     const novo = { id: novoId(), tipo, cat: f.cat.value, valor: v, nota: f.nota.value.trim(), conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, dia: Number(f.dia.value), inicio: f.inicio.value };
     if (vr) novo.varia = vr;
+    if (vr === "soma") { novo.conta = null; novo.cartao = null; }
     const n = Number(f.prazo.value);
     if (n > 0) novo.fim = somaMes(novo.inicio, n);
     S.d.fixos.push(novo);
@@ -3731,6 +3733,7 @@ function editarFixo(f, depois) {
     if (f.fim && ini >= f.fim) return ($("[data-e]", el).textContent = `Ele termina em ${nomeMes(somaMes(f.fim, -1))}: o começo tem que ser antes.`);
     Object.assign(f, { nota: fm.nota.value.trim(), valor: v, dia: Number(fm.dia.value), cat: fm.cat.value, inicio: ini });
     if (vr) f.varia = vr; else delete f.varia;
+    if (vr === "soma") { f.conta = null; f.cartao = null; } else if (!f.conta && !f.cartao) f.conta = S.d.contas[0]?.id;
     await salvar(); fechar(); aviso("Recorrente atualizado."); setTimeout(depois, 0);
   };
   $("[data-parar]", el).onclick = async () => {
