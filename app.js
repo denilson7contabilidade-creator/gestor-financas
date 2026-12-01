@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.38";
+const VERSAO_APP = "3.39";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -331,6 +331,22 @@ function faturaDe(cid, iso) {
 }
 // Fatura a que uma compra pertence: a escolhida pela pessoa (fatMes) ou a calculada pelo fechamento
 const faturaDoLanc = (l) => l.fatMes || faturaDe(l.cartao, l.data);
+// Lançamentos como fatos: compra parcelada no cartão conta UMA vez, no dia da compra, com o valor total.
+// As parcelas continuam guardadas uma a uma e aparecem só nas faturas (infoFatura, relatório de Cartões).
+const ehParcCartao = (l) => l.tipo === "despesa" && !!l.parc && !!l.cartao;
+function compras() {
+  const grupos = {};
+  for (const l of S.d.lancs) if (ehParcCartao(l)) (grupos[l.parc.g] ||= []).push(l);
+  const out = [];
+  for (const l of S.d.lancs) {
+    if (!ehParcCartao(l)) { out.push(l); continue; }
+    const gs = grupos[l.parc.g];
+    if (gs.reduce((a, b) => (b.parc.n < a.parc.n ? b : a)) !== l) continue; // só a 1ª parcela (a da compra) representa o grupo
+    const outra = gs.find((x) => x !== l) || l;
+    out.push({ ...l, valor: gs.reduce((t, x) => t + x.valor, 0), compraParc: { t: l.parc.t, cada: outra.valor } });
+  }
+  return out;
+}
 // Fatura que está aberta agora (ainda recebendo compras)
 const faturaAberta = (cid) => faturaDe(cid, hoje());
 
@@ -659,14 +675,15 @@ const temCartao = (cid) => !!cid && S.d.cartoes.some((c) => c.id === cid);
 const vaiPraFaturaSeguinte = (l, ym) => l.tipo === "despesa" && temCartao(l.cartao) && faturaDoLanc(l) > ym;
 const fixoNaFaturaSeguinte = (f, ym) => f.tipo === "despesa" && temCartao(f.cartao) && faturaDe(f.cartao, dataFixo(f, ym)) > ym;
 function resumoMes(ym) {
-  const hj = hoje(), jaFoi = criarJaFoi(hj);
+  const hj = hoje(), sit = criarSituacao(hj);
   const r = { desPagas: 0, desAPagar: 0, desCartao: 0, recOk: 0, recFalta: 0 };
   const fats = new Set();
-  for (const l of S.d.lancs) {
+  for (const l of compras()) {
     if (!l.data.startsWith(ym)) continue;
     if (l.tipo === "despesa") {
-      if (jaFoi(l)) r.desPagas += l.valor;
-      else if (vaiPraFaturaSeguinte(l, ym)) { r.desCartao += l.valor; fats.add(faturaDoLanc(l)); }
+      const s = sit(l, ym);
+      if (s === "ok") r.desPagas += l.valor;
+      else if (s === "cartao") { r.desCartao += l.valor; fats.add(faturaDoLanc(l)); }
       else r.desAPagar += l.valor;
     } else if (l.tipo === "receita") { if (l.data <= hj) r.recOk += l.valor; else r.recFalta += l.valor; }
     else if (l.tipo === "resg" && l.prog) r.recOk += l.valor;
@@ -726,7 +743,7 @@ function telaInicio() {
   const [a, m] = S.mes.split("-");
   const hj = hoje();
   const porLanc = ordemInicio() === "lanc";
-  const doMes = S.d.lancs.filter((l) => l.data.startsWith(S.mes))
+  const doMes = compras().filter((l) => l.data.startsWith(S.mes))
     .sort(porLanc ? (x, y) => quandoLancado(y) - quandoLancado(x) || (y.id < x.id ? -1 : y.id > x.id ? 1 : 0)
       : (x, y) => y.data.localeCompare(x.data) || y.id.localeCompare(x.id));
 
@@ -954,7 +971,8 @@ function itemLanc(l, comData) {
       partes.push(`${ic("credit-card")}${esc(cartao(l.cartao).nome)} · fat. ${MES3[Number(fm.slice(5)) - 1].replace(".", "")}${paga ? " ✓" : ""}`);
     }
     else if (l.conta && ehBenef(S.d.contas.find((x) => x.id === l.conta))) partes.push(`${ic("ticket")}${esc(conta(l.conta).nome)}`);
-    if (l.parc) partes.push(`${l.parc.n}/${l.parc.t}`);
+    if (l.compraParc) partes.push(`em ${l.compraParc.t}x de ${fmt(l.compraParc.cada)}`);
+    else if (l.parc) partes.push(`${l.parc.n}/${l.parc.t}`);
     if (l.fixo) partes.push(`${ic("repeat")}Fixo`);
   }
   sub = partes.join(" · ");
@@ -1135,7 +1153,7 @@ function verCategoria(cid, ymIni) {
   $("[data-mesdet]", el).onclick = async () => { const m = await escolherMes(ym); if (m) { ym = m; pintar(); } };
   const pintar = () => {
     $("[data-mesdet]", el).innerHTML = `${nomeMes(ym)} ▾`;
-    const itens = S.d.lancs.filter((l) => l.cat === cid && (l.tipo === "despesa" || l.tipo === "receita") && l.data.startsWith(ym));
+    const itens = compras().filter((l) => l.cat === cid && (l.tipo === "despesa" || l.tipo === "receita") && l.data.startsWith(ym));
     const total = itens.reduce((t, l) => t + l.valor, 0);
     const [a, m] = ym.split("-").map(Number);
     const nDias = new Date(a, m, 0).getDate();
@@ -1163,7 +1181,7 @@ function verCategoria(cid, ymIni) {
         <div class="alternar det-alt"><button data-ord="valor" class="${ordem === "valor" ? "ativo" : ""}">Por valor</button><button data-ord="data" class="${ordem === "data" ? "ativo" : ""}">Por data</button></div></div>
       <div class="det-lista">${lista.length ? lista.map((l) => {
         const p = total ? (l.valor / total) * 100 : 0;
-        const extra = [l.cartao ? esc(cartao(l.cartao).nome) : "", l.parc ? `${l.parc.n}/${l.parc.t}` : ""].filter(Boolean).join(" · ");
+        const extra = [l.cartao ? esc(cartao(l.cartao).nome) : "", l.compraParc ? `em ${l.compraParc.t}x de ${fmt(l.compraParc.cada)}` : l.parc ? `${l.parc.n}/${l.parc.t}` : ""].filter(Boolean).join(" · ");
         return `<button class="det-item" data-lanc="${l.id}">${bola(c.icone, c.cor)}<span class="meio">
           <span class="det-l1"><span>${esc(l.nota || c.nome)}</span><b class="num">${fmt(l.valor)}</b></span>
           <span class="det-bar"><i style="width:${(l.valor / maxV) * 100}%;background:${corBarra}"></i><small>${nf2.format(p)}%</small></span>
@@ -1225,7 +1243,7 @@ ${benefs.length ? `- Benefícios (VA/VR): ${R(benefs.reduce((t, c) => t + saldoC
   L.push(`MÊS A MÊS (mês; receitas; despesas; despesas fixas; receitas fixas; resultado)\n${linhaM.join("\n")}\n`);
   // categorias
   const reais = meses.filter((m) => m <= am), cats = {};
-  for (const l of S.d.lancs) if (l.tipo === "despesa" && reais.includes(l.data.slice(0, 7))) (cats[l.cat] ||= {})[l.data.slice(0, 7)] = ((cats[l.cat] || {})[l.data.slice(0, 7)] || 0) + l.valor;
+  for (const l of compras()) if (l.tipo === "despesa" && reais.includes(l.data.slice(0, 7))) (cats[l.cat] ||= {})[l.data.slice(0, 7)] = ((cats[l.cat] || {})[l.data.slice(0, 7)] || 0) + l.valor;
   const ult3 = reais.slice(-3), ant3 = reais.slice(-6, -3);
   const catLin = Object.entries(cats).map(([id, pm]) => { const tot = Object.values(pm).reduce((t, v) => t + v, 0); const a = ult3.reduce((t, m) => t + (pm[m] || 0), 0) / Math.max(1, ult3.length), b = ant3.reduce((t, m) => t + (pm[m] || 0), 0) / Math.max(1, ant3.length);
     const tend = !ant3.length || !b ? "sem comparação" : Math.abs(a - b) / b < 0.05 ? "estável" : `${a > b ? "subindo" : "caindo"} ${Math.round((Math.abs(a - b) / b) * 100)}%`;
@@ -1257,12 +1275,12 @@ ${benefs.length ? `- Benefícios (VA/VR): ${R(benefs.reduce((t, c) => t + saldoC
   L.push(`PRÓXIMOS MESES (previsão com o que já está cadastrado)\n${prox.join("\n")}\n`);
   // lançamentos
   const nomeTipo = { despesa: "despesa", receita: "receita", transf: "transferência", fatura: "pagamento de fatura", aplic: "aplicação", resg: "resgate", rend: "rendimento" };
-  let lan = lancsTodos.filter((l) => l.data.slice(0, 7) >= ini && l.data.slice(0, 7) <= fim), nota = "";
+  let lan = compras().sort((a, b) => a.data.localeCompare(b.data)).filter((l) => l.data.slice(0, 7) >= ini && l.data.slice(0, 7) <= fim), nota = "";
   if (lan.length > 2500) { const corte = somaMes(am, -11); lan = lan.filter((l) => l.data.slice(0, 7) >= corte); nota = ` (só os últimos 12 meses; os anteriores estão resumidos acima)`; }
   L.push(`LANÇAMENTOS${nota} — data; tipo; categoria; valor; conta/cartão; ${esconder ? "" : "descrição"}\n${lan.map((l) => {
     const c = l.cat ? cat(l.cat).nome : l.inv ? nInv[l.inv] || "" : "";
     const v = l.tipo === "rend" && l.perda ? -l.valor : l.valor;
-    return `${l.data}; ${nomeTipo[l.tipo] || l.tipo}${l.parc ? ` ${l.parc.n}/${l.parc.t}` : ""}${l.tipo === "rend" && l.perda ? " (perda)" : ""}; ${c}; ${R(v)}; ${forma(l)}${esconder ? "" : "; " + desc(l)}`; }).join("\n")}`);
+    return `${l.data}; ${nomeTipo[l.tipo] || l.tipo}${l.compraParc ? ` em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total; as parcelas estão nas faturas)` : l.parc ? ` ${l.parc.n}/${l.parc.t}` : ""}${l.tipo === "rend" && l.perda ? " (perda)" : ""}; ${c}; ${R(v)}; ${forma(l)}${esconder ? "" : "; " + desc(l)}`; }).join("\n")}`);
   return L.join("\n");
 }
 
@@ -1283,7 +1301,7 @@ function gerarTextoIAFiltro({ per, rel, det, esconder }) {
   const nInv = {}; S.d.invest.forEach((i, k) => (nInv[i.id] = esconder ? `${i.tipo || "Investimento"} ${k + 1}` : i.nome));
   const conta = (id) => (S.d.contas.find((c) => c.id === id) || {}).nome || "conta";
   const forma = (l) => (temCartao(l.cartao) ? `cartão ${cartao(l.cartao).nome}` : l.conta ? conta(l.conta) : "");
-  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
+  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.compraParc ? `; compra em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total)` : l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
   const filtro = rotuloDetalhe(rel, det);
   L.push(`Você é um consultor financeiro pessoal. Abaixo está UM RECORTE dos dados do meu app de finanças (Gestor de Finanças), gerado em ${dataCurta(hj)}/${hj.slice(0, 4)}.
 Analise SOMENTE estes dados.
@@ -1425,7 +1443,7 @@ function abrirEnviarIA() {
 /* ----- Relatórios com 3 filtros: Período · Relatório · Detalhe ----- */
 function gastosPorCat(ym, tipo = "despesa") {
   const o = {};
-  for (const l of S.d.lancs) if (l.tipo === tipo && l.data.startsWith(ym)) o[l.cat] = (o[l.cat] || 0) + l.valor;
+  for (const l of compras()) if (l.tipo === tipo && l.data.startsWith(ym)) o[l.cat] = (o[l.cat] || 0) + l.valor;
   return Object.entries(o).sort((a, b) => b[1] - a[1]).map(([id, v]) => ({ id, v }));
 }
 const kpi = (rot, v, sub, cls = "") => `<div class="kp"><small>${rot}</small><b class="num">${v}</b>${sub ? `<em class="${cls}">${sub}</em>` : ""}</div>`;
@@ -1549,12 +1567,12 @@ function passaGasto(x, det) {
   return true;
 }
 function dadosGastos(P, det) {
-  const hj = hoje(), jaFoi = criarJaFoi(hj);
+  const hj = hoje(), sit = criarSituacao(hj);
   const passa = (x) => passaGasto(x, det);
-  const itens = S.d.lancs.filter((l) => l.tipo === "despesa" && naFaixa(l, P) && passa(l));
+  const itens = compras().filter((l) => l.tipo === "despesa" && naFaixa(l, P) && passa(l));
   const fixos = P.int ? [] : P.meses.flatMap((ym) => [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === "despesa" && passa(f)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
   let pago = 0, aPagar = 0, cart = 0;
-  for (const l of itens) { if (jaFoi(l)) pago += l.valor; else if (vaiPraFaturaSeguinte(l, l.data.slice(0, 7))) cart += l.valor; else aPagar += l.valor; }
+  for (const l of itens) { const s = sit(l); if (s === "ok") pago += l.valor; else if (s === "cartao") cart += l.valor; else aPagar += l.valor; }
   for (const f of fixos) aPagar += f.valor; // fixo não confirmado: a pagar (a parte "fatura seguinte" é só do que já foi lançado)
   return { itens, fixos, total: pago + aPagar + cart, pago, aPagar, cart };
 }
@@ -2084,19 +2102,22 @@ function verFaturas(cid, mesIni) {
   verFaturas.repintar = pintar;
 }
 
-// Diz se um lançamento já foi pago/recebido. Compra no cartão de crédito só conta como paga
-// quando a fatura em que ela caiu estiver quitada (é aí que o dinheiro sai da conta).
-function criarJaFoi(hj) {
+// Situação de um lançamento no mês ym:
+//  "ok"     = já aconteceu (saiu do saldo, foi passado no cartão, foi recebido) — data até hoje
+//  "cartao" = compra no cartão feita depois do fechamento, numa fatura seguinte que ainda não foi paga
+//  "falta"  = ainda não aconteceu (data depois de hoje)
+function criarSituacao(hj) {
   const cache = {};
-  const quitada = (cid, ym) => { const k = cid + "|" + ym; if (!(k in cache)) cache[k] = infoFatura(cid, ym).falta === 0; return cache[k]; };
-  return (l) => (l.tipo === "despesa" && l.cartao && S.d.cartoes.some((c) => c.id === l.cartao)) ? quitada(l.cartao, faturaDoLanc(l)) : l.data <= hj;
+  const quitada = (cid, f) => { const k = cid + "|" + f; if (!(k in cache)) cache[k] = infoFatura(cid, f).falta === 0; return cache[k]; };
+  return (l, ym = l.data.slice(0, 7)) => vaiPraFaturaSeguinte(l, ym) && !quitada(l.cartao, faturaDoLanc(l)) ? "cartao" : l.data <= hj ? "ok" : "falta";
 }
 
 // Relatório básico: quanto foi usado no cartão (compras) em cada mês, até o mês exibido
 function usoCartaoMensal(ate) {
   const meses = Array.from({ length: 12 }, (_, i) => somaMes(ate, i - 11));
+  const cs = compras();
   const linhas = meses.map((ym) => {
-    const por = S.d.cartoes.map((c) => ({ c, v: S.d.lancs.filter((l) => l.tipo === "despesa" && l.cartao === c.id && l.data.startsWith(ym)).reduce((t, l) => t + l.valor, 0) }));
+    const por = S.d.cartoes.map((c) => ({ c, v: cs.filter((l) => l.tipo === "despesa" && l.cartao === c.id && l.data.startsWith(ym)).reduce((t, l) => t + l.valor, 0) }));
     return { ym, por, tot: por.reduce((t, x) => t + x.v, 0) };
   });
   const comUso = linhas.filter((x) => x.tot > 0);
@@ -2163,10 +2184,10 @@ function abrirFaturasMes(mesIni) {
 function verConsiderado(tipo, qual, ym) {
   const el = abrirCamada(`<div data-considc></div>`, { aoFechar: () => desenhar() });
   const pintar = () => {
-    const hj = hoje(), des = tipo === "despesa", ok = qual === "ok", cart = qual === "cartao", jaFoi = criarJaFoi(hj);
-    // "a pagar" = vence neste mês; "cartao" = compras que só vencem numa fatura seguinte
-    const passa = (l) => ok ? jaFoi(l) : !jaFoi(l) && (!des || vaiPraFaturaSeguinte(l, ym) === cart);
-    const lancs = S.d.lancs.filter((l) => l.tipo === tipo && l.data.startsWith(ym) && passa(l))
+    const hj = hoje(), des = tipo === "despesa", ok = qual === "ok", cart = qual === "cartao", sit = criarSituacao(hj);
+    // "ok" = já aconteceu; "falta" = ainda não aconteceu; "cartao" = compra depois do fechamento, numa fatura seguinte ainda não paga
+    const passa = (l) => sit(l, ym) === (ok ? "ok" : cart ? "cartao" : "falta");
+    const lancs = compras().filter((l) => l.tipo === tipo && l.data.startsWith(ym) && passa(l))
       .sort((x, y) => (ok ? y.data.localeCompare(x.data) : x.data.localeCompare(y.data)) || x.id.localeCompare(y.id));
     const fixos = ok || cart ? [] : [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === tipo);
     const invOk = !des && ok ? S.d.lancs.filter((l) => l.tipo === "resg" && l.prog && l.data.startsWith(ym)).sort((x, y) => y.data.localeCompare(x.data)) : [];
@@ -2175,10 +2196,10 @@ function verConsiderado(tipo, qual, ym) {
     const noCartao = lancs.filter((l) => l.cartao);
     const titulo = cart ? "Compras para as próximas faturas" : des ? (ok ? "Despesas pagas" : "Despesas a pagar") : (ok ? "Receitas recebidas" : "Receitas a receber");
     const regra = cart
-      ? `Compras no cartão feitas em ${nomeMes(ym)} que só vencem numa <b>fatura dos próximos meses</b>. Elas contam nas despesas de ${nomeMes(ym)} (mês da compra), mas o dinheiro só sai quando você pagar aquela fatura.`
+      ? `Compras no cartão feitas em ${nomeMes(ym)} <b>depois do fechamento</b>: vão para uma <b>fatura dos próximos meses</b>. Contam nas despesas de ${nomeMes(ym)} (mês da compra) e passam para “pagas” quando essa fatura for paga.`
       : ok
-      ? `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>até hoje (${dataCurta(hj)})</b>.${des ? "" : " Inclui as parcelas de investimentos/empréstimos recebidas no mês."}${des ? " Compras no cartão só entram aqui depois que a fatura delas for paga." : ""}`
-      : `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>depois de hoje (${dataCurta(hj)})</b>${des ? ", como parcelas futuras," : ""} e os <b>fixos ainda não confirmados</b> do mês${S.d.fixos.some((f) => f.varia) ? " (os de valor previsto entram pela média)" : ""}.${des ? "" : " Inclui as <b>parcelas de investimentos/empréstimos</b> ainda não recebidas (e as atrasadas)."}${des ? " Inclui as <b>compras no cartão cuja fatura vence neste mês</b> e ainda não foi paga. As que vão para faturas seguintes ficam separadas, com o ícone do cartão." : ""}`;
+      ? `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>até hoje (${dataCurta(hj)})</b>.${des ? "" : " Inclui as parcelas de investimentos/empréstimos recebidas no mês."}${des ? " É o que já saiu do saldo ou foi passado no cartão. Compra parcelada entra inteira no dia da compra; as parcelas aparecem nas faturas." : ""}`
+      : `Lançamentos de ${des ? "despesa" : "receita"} de ${nomeMes(ym)} com data <b>depois de hoje (${dataCurta(hj)})</b> e os <b>fixos ainda não confirmados</b> do mês${S.d.fixos.some((f) => f.varia) ? " (os de valor previsto entram pela média)" : ""}.${des ? "" : " Inclui as <b>parcelas de investimentos/empréstimos</b> ainda não recebidas (e as atrasadas)."}`;
     const secao = (rot, v, html) => html ? `<div class="dia-cab"><span>${rot}</span><span class="num">${fmt(v)}</span></div>${html}` : "";
     const htmlFixos = fixos.map((f) => { const c = cat(f.cat); return `<div class="item pendente"><button class="pend-abrir" ${f.ehSomaPend ? "" : `data-fixo="${f.id}"`}>${bola(c.icone, c.cor)}
         <span class="meio"><div>${esc(f.nota || c.nome)}</div><small>${f.ehSomaPend ? `${ic("repeat")}Vai somando · previsão ${fmt(f.media)}, já foi ${fmt(f.real)}` : `dia ${dataCurta(dataFixo(f, ym))} · ${ic("repeat")}${f.varia ? "Média a confirmar" : "Fixo a confirmar"}`}${f.cartao ? " · " + esc(cartao(f.cartao).nome) : ""}</small></span>
@@ -2186,7 +2207,7 @@ function verConsiderado(tipo, qual, ym) {
     $("[data-considc]", el).innerHTML = `<h2>${titulo}</h2>
       <p style="text-align:center;color:#777;margin:-6px 0 4px;font-size:14px">${nomeMes(ym)}</p>
       <div style="text-align:center;font-size:28px;font-weight:700" class="num">${fmtR(total)}</div>
-      <p class="consid-regra">${regra}${des && !cart && noCartao.length ? `<br>Destas, <b>${fmtR(noCartao.reduce((t, l) => t + l.valor, 0))}</b> são compras no cartão${ok ? " (fatura já paga)" : " (fatura ainda não paga)"}.` : ""}</p>
+      <p class="consid-regra">${regra}${des && !cart && noCartao.length ? `<br>Destas, <b>${fmtR(noCartao.reduce((t, l) => t + l.valor, 0))}</b> são compras no cartão${ok ? " (o dinheiro sai quando a fatura for paga)" : ""}.` : ""}</p>
       <div style="margin:0 -18px">${secao("Lançamentos", lancs.reduce((t, l) => t + l.valor, 0), lancs.map((l) => itemLanc(l, true)).join(""))}
       ${secao("Fixos a confirmar e previsões", fixos.reduce((t, f) => t + f.valor, 0), htmlFixos)}
       ${secao("Investimentos recebidos", invOk.reduce((t, l) => t + l.valor, 0), invOk.map((l) => itemLanc(l, true)).join(""))}
@@ -2370,7 +2391,7 @@ function abrirEditor(l, opc = {}) {
   if (opc.transf) { E.tipo = "transf"; E.data = hoje(); }
   let todasCats = false;
 
-  const titulo = editando ? "Editar" : opc.fixo ? (opc.fixo.varia ? "Confirmar valor real" : "Confirmar fixo") : opc.modelo ? "Lançar de novo" : "Adicionar";
+  const titulo = editando ? (ehParcCartao(l) ? `Editar parcela ${l.parc.n}/${l.parc.t}` : "Editar") : opc.fixo ? (opc.fixo.varia ? "Confirmar valor real" : "Confirmar fixo") : opc.modelo ? "Lançar de novo" : "Adicionar";
   const direita = editando
     ? `<button data-repetir aria-label="Lançar de novo">${ic("copy-plus")}</button><button data-del aria-label="Apagar">${ic("trash")}</button>`
     : opc.fixo ? `<button data-pular style="font-size:15px">Pular mês</button>` : "";
@@ -3755,7 +3776,7 @@ function abrirBusca() {
   const buscar = () => {
     const t = sem(q.value.trim());
     if (t.length < 2) { res.innerHTML = `<p class="vazio">${ic("search")}Digite pelo menos 2 letras.</p>`; return; }
-    const achados = S.d.lancs.filter((l) => {
+    const achados = compras().filter((l) => {
       const txt = [l.nota, l.cat && cat(l.cat).nome, l.cartao && cartao(l.cartao).nome, l.conta && conta(l.conta).nome, fmt(l.valor), l.tipo === "fatura" ? "fatura" : "", l.tipo === "transf" ? "transferencia" : "", l.inv && invest(l.inv).nome, ehInvest(l.tipo) ? "investimento " + MOVS[l.tipo] : ""].map(sem).join(" ");
       return txt.includes(t);
     }).sort((a, b) => b.data.localeCompare(a.data));
