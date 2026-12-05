@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.39";
+const VERSAO_APP = "3.40";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -349,6 +349,16 @@ function compras() {
 }
 // Fatura que está aberta agora (ainda recebendo compras)
 const faturaAberta = (cid) => faturaDe(cid, hoje());
+// Limite do cartão: usado = tudo que foi comprado e ainda não foi pago (faturas em aberto + parcelas que ainda vão cair)
+function limiteCartao(cid) {
+  const c = S.d.cartoes.find((x) => x.id === cid);
+  if (!c || !c.limite) return null;
+  const meses = [...new Set(S.d.lancs.filter((l) => l.cartao === cid && (l.tipo === "despesa" || l.tipo === "receita")).map(faturaDoLanc))];
+  const usado = meses.reduce((t, m) => t + infoFatura(cid, m).falta, 0);
+  return { limite: c.limite, usado, disp: c.limite - usado };
+}
+const linhaLimite = (cid) => { const L = limiteCartao(cid); if (!L) return ""; const pct = Math.max(0, Math.min(100, (L.usado / L.limite) * 100));
+  return `<div class="lim"><div class="lim-t"><small>Limite disponível</small><b class="num ${L.disp < 0 ? "neg" : ""}">${fmtR(L.disp)}</b></div><div class="lim-b"><i style="width:${pct}%"></i></div><small class="lim-s">Usado ${fmtR(L.usado)} de ${fmtR(L.limite)}</small></div>`; };
 
 function totaisMes(ym) {
   let des = 0, rec = 0, cart = 0, pagFat = 0, apl = 0, resg = 0, benD = 0, benR = 0;
@@ -820,7 +830,7 @@ function telaInicio() {
       const n = diasAte(vencs[0], hj);
       sub = n < 0 ? `<em class="atras">venceu dia ${dataCurta(vencs[0])}</em>` : `<em>${n === 0 ? "vence hoje" : n === 1 ? "vence amanhã" : `vence em ${n} dias`}</em>`;
     } else if (tot) sub = `<em class="ok">✓ paga</em>`;
-    at.push(`<button class="at" data-fatmes><small>${ic("credit-card")}Fatura${S.d.cartoes.length > 1 ? "s" : ""} ${mesCurto(S.mes)}.</small><b class="num">${fmtR(falta)}</b>${sub}</button>`);
+    at.push(`<button class="at" data-fatmes><small>${ic("credit-card")}Cartões e faturas</small><span class="at-sub">Fatura${S.d.cartoes.length > 1 ? "s" : ""} ${mesCurto(S.mes)}.</span><b class="num">${fmtR(falta)}</b>${sub}</button>`);
   }
   const nome = (S.u.nome || "").trim().split(/\s+/)[0];
   return `<header class="topo-n">
@@ -2156,11 +2166,12 @@ function abrirFaturasMes(mesIni) {
     const aberta = (cid) => faturaAberta(cid) === ym;
     const etq = (x) => x.f.total === 0 ? `<span class="etiqueta">Sem compras</span>` : x.f.falta === 0 ? `<span class="etiqueta paga">Paga</span>`
       : x.f.pago ? `<span class="etiqueta parcial">Pago em parte</span>` : aberta(x.c.id) ? `<span class="etiqueta aberta">Aberta</span>` : `<span class="etiqueta">Fechada</span>`;
-    $("[data-fatmesc]", el).innerHTML = `<h2>Faturas dos cartões</h2>
+    $("[data-fatmesc]", el).innerHTML = `<h2>Cartões e faturas</h2>
       <div class="ano-nav"><button data-m="-1">${ic("chevron-left")}</button><span>Vencem em ${nomeMes(ym)}</span><button data-m="1">${ic("chevron-right")}</button></div>
       ${destaqueFatura(total, pago, falta, "Todos os cartões")}
       <div class="cartao-box">${fs.map((x) => `<div class="fatura"><div class="cabf"><span class="bola">${ic("credit-card")}</span><div class="meio"><b>${esc(x.c.nome)}</b>
           <small style="display:block">Fecha dia ${x.c.fechamento} · vence ${dataCurta(vencimentoData(x.c.id, ym))} · ${x.f.itens.length} compra(s)</small></div></div>
+        ${linhaLimite(x.c.id)}
         ${x.f.pago && x.f.falta ? `<div class="fat-vf"><div><small>Falta pagar</small><div class="valf num">${fmtR(x.f.falta)}</div></div><div class="fat-vf-d">${etq(x)}<small>Total ${fmtR(x.f.total)}<br>pago ${fmtR(Math.min(x.f.pago, x.f.total))}</small></div></div>`
           : `<div class="valf num">${fmtR(x.f.total)}</div>${etq(x)}`}
         <div class="acoes"><button class="btn contorno" data-verfat="${x.c.id}">Ver compras</button>${x.f.falta > 0 ? `<button class="btn preto" data-pagar="${x.c.id}">${x.f.pago ? `Pagar ${fmtR(x.f.falta)}` : "Pagar fatura"}</button>` : ""}</div>
@@ -2527,6 +2538,11 @@ function abrirEditor(l, opc = {}) {
     if (org) org.onclick = () => gerirCategorias(() => { todasCats = false; pintarCorpo(); });
   }
 
+  function pintarLimite(r) {
+    const bx = $("[data-limed]", el); if (!bx) return;
+    const L = limiteCartao(E.cartao), v = editando ? 0 : (r || calc()).valor || 0;
+    bx.innerHTML = `Disponível ${fmtR(L.disp)}${v > 0 ? ` · depois desta compra <b class="${L.disp - v < 0 ? "neg" : ""}">${fmtR(L.disp - v)}</b>` : ""}`;
+  }
   function pintarChips() {
     const box = $("[data-chips]", el);
     if (E.tipo === "transf" || E.tipo === "invest") { box.innerHTML = ""; pintarRepetir(); return; }
@@ -2540,7 +2556,8 @@ function abrirEditor(l, opc = {}) {
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
     const div = opc.fixo && !editando && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
-    box.innerHTML = pagoCom + parc + fat + lig + div;
+    box.innerHTML = pagoCom + parc + fat + lig + div + (E.cartao && limiteCartao(E.cartao) ? `<div class="lim-ed" data-limed></div>` : "");
+    pintarLimite();
     const bdv = $("[data-dividir]", box);
     if (bdv) bdv.onclick = () => {
       const r = calc(), v = r.valor > 0 ? r.valor : opc.fixo.valor;
@@ -2578,7 +2595,7 @@ function abrirEditor(l, opc = {}) {
       S.d.contas.filter(ehBenef).forEach((c) => ops.push({ valor: "conta:" + c.id, rotulo: c.nome, icone: "ticket", grupo: gB, sub: `Saldo do benefício: ${fmtR(saldoConta(c.id))} · sem fatura` }));
       ops.push({ valor: "novobenef", rotulo: "Cadastrar cartão de benefício", icone: "plus", grupo: S.d.contas.some(ehBenef) ? undefined : gB, sub: "Vale alimentação, refeição, combustível…" });
       if (E.tipo === "despesa") {
-        S.d.cartoes.forEach((c) => ops.push({ valor: "cartao:" + c.id, rotulo: c.nome, icone: "credit-card", grupo: "Cartão de crédito (não sai do saldo)", sub: `Entra na fatura de ${nomeMes(faturaDe(c.id, E.data))}` }));
+        S.d.cartoes.forEach((c) => ops.push({ valor: "cartao:" + c.id, rotulo: c.nome, icone: "credit-card", grupo: "Cartão de crédito (não sai do saldo)", sub: `Entra na fatura de ${nomeMes(faturaDe(c.id, E.data))}${limiteCartao(c.id) ? ` · disponível ${fmtR(limiteCartao(c.id).disp)}` : ""}` }));
         ops.push({ valor: "novo", rotulo: "Cadastrar cartão de crédito", icone: "plus", grupo: S.d.cartoes.length ? undefined : "Cartão de crédito (não sai do saldo)" });
       }
       const v = await escolher(E.tipo === "despesa" ? "Pago com" : "Recebido em", ops, E.cartao ? "cartao:" + E.cartao : "conta:" + E.conta);
@@ -2662,6 +2679,7 @@ function abrirEditor(l, opc = {}) {
   function pintarVisor() {
     $("[data-vis]", el).textContent = E.expr ? E.expr.replace(/-/g, "−") : "0";
     const r = calc();
+    pintarLimite(r);
     $("[data-res]", el).textContent = r.temOp && Number.isFinite(r.valor) ? "= " + nf2.format(r.valor / 100) : "";
   }
   function tecla(k) {
@@ -3992,6 +4010,8 @@ function editarCartao(c, depois) {
     <label>Nome do cartão<input name="nome" maxlength="24" value="${esc(c ? c.nome : "")}" placeholder="Ex.: Nubank, Itaú" required></label>
     <div class="dois"><label>Dia que fecha<select name="fech">${dias(c ? c.fechamento : 1)}</select></label>
     <label>Dia que vence<select name="venc">${dias(c ? c.vencimento : 10)}</select></label></div>
+    <label>Limite total do cartão (R$)<input name="limite" inputmode="decimal" value="${c && c.limite ? nf2.format(c.limite / 100) : ""}" placeholder="Ex.: 2.500,00 (opcional)"></label>
+    <p style="font-size:12.5px;color:#777;margin:-6px 0 12px">O app mostra quanto ainda pode usar: limite menos tudo que foi comprado e ainda não foi pago (inclusive parcelas futuras).</p>
     <div class="origem" style="margin-top:0">
       <span style="font-size:13.5px;color:#444">Compra feita <b>no dia do fechamento</b> entra:</span>
       <label class="marcar"><input type="radio" name="inclui" value="0" ${!c || !c.fechaInclui ? "checked" : ""}> Na próxima fatura</label>
@@ -4016,7 +4036,11 @@ function editarCartao(c, depois) {
   fm.querySelectorAll("select, input[type=radio]").forEach((x) => (x.onchange = exemplo)); exemplo();
   $("[data-f]", el).onsubmit = async (e) => {
     e.preventDefault();
-    const f = e.target, dados = { nome: f.nome.value.trim(), fechamento: Number(f.fech.value), vencimento: Number(f.venc.value), fechaInclui: f.inclui.value === "1" };
+    const f = e.target, tl = f.limite.value.trim();
+    // "2.500" sem vírgula é dois mil e quinhentos (ponto de milhar), não 2,50
+    const lim = !tl ? 0 : lerValor(/^\d{1,3}(\.\d{3})+$/.test(tl.replace(/[R$\s]/g, "")) ? tl.replace(/\./g, "") : tl);
+    if (!Number.isFinite(lim) || lim < 0) return aviso("Limite inválido. Ex.: 2.500,00");
+    const dados = { nome: f.nome.value.trim(), fechamento: Number(f.fech.value), vencimento: Number(f.venc.value), fechaInclui: f.inclui.value === "1", limite: lim };
     let alvo = c;
     if (c) Object.assign(c, dados); else { alvo = { id: novoId(), ...dados }; S.d.cartoes.push(alvo); }
     await salvar(); fechar(); aviso("Cartão salvo."); setTimeout(() => depois ? depois(alvo) : desenhar(), 0);
