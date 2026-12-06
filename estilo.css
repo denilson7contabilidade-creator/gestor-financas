@@ -1092,3 +1092,10 @@ button.box.rs-fx { display: block; width: 100%; text-align: left; font: inherit;
 .lim-s { font-size: 11.5px; color: #888; }
 .lim-ed { flex-basis: 100%; font-size: 12.5px; color: #555; margin-top: 2px; } .lim-ed b { color: #1B8A4B; } .lim-ed b.neg { color: #C62828; }
 .atalhos .at[data-fatmes] small { white-space: normal; line-height: 1.15; }
+
+/* v3.41 compra em mais de uma forma */
+.dv-lim { display: block; font-size: 12px; color: #1B8A4B; margin: -4px 0 8px; }
+.dv-falta { font-size: 13px; color: #B26A00; margin: 4px 0 8px; text-align: right; } .dv-falta.ok { color: #1B8A4B; } .dv-falta svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; }
+.cdv-tot { text-align: center; margin: 6px 0 14px; } .cdv-tot b { display: block; font-size: 26px; } .cdv-tot small { color: #777; font-size: 12.5px; }
+
+.vb .b3 { background: repeating-linear-gradient(45deg, #2BB673 0 4px, #8FDDB5 4px 8px); }
