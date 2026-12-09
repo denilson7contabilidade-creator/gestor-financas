@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.41";
+const VERSAO_APP = "3.42";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -758,9 +758,12 @@ function centralizarMeses() {
 // Barra colorida: [[valor, classe], ...]
 const barraPartes = (partes, total) => total ? `<div class="vbarra">${partes.filter(([v]) => v > 0).map(([v, c]) => `<i class="${c}" style="flex:${v}"></i>`).join("")}</div>` : `<div class="vbarra vazia"></div>`;
 function blocosMes(r) {
+  // Informação: o que JÁ está nas faturas do mês seguinte (parcelas de compras anteriores + compras deste mês depois do fechamento).
+  // Não entra nos totais do mês: as parcelas continuam fora dos lançamentos.
+  const proxMes = somaMes(S.mes, 1), fatSeg = S.d.cartoes.reduce((t, c) => t + infoFatura(c.id, proxMes).total, 0);
   const des = `<div class="vb"><button class="vl" data-consid="despesa|ok"><span>Despesas do mês</span><b class="num">${fmt(r.des)}</b></button>
     ${barraPartes([[r.desPagas - r.desCartao, "b1"], [r.desCartao, "b3"], [r.desAPagar, "b2"]], r.des)}
-    <div class="vleg"><button data-consid="despesa|ok"><i class="b1"></i>${fmt(r.desPagas)} pagas</button><button data-consid="despesa|falta"><i class="b2"></i>${fmt(r.desAPagar)} a pagar</button>${r.desCartao ? `<button data-consid="despesa|cartao" class="cart">${ic("credit-card")}${fmt(r.desCartao)} na ${r.rotCartao}</button>` : ""}</div></div>`;
+    <div class="vleg"><button data-consid="despesa|ok"><i class="b1"></i>${fmt(r.desPagas)} pagas</button><button data-consid="despesa|falta"><i class="b2"></i>${fmt(r.desAPagar)} a pagar</button>${fatSeg ? `<button data-fatseg="${proxMes}" class="cart">${ic("credit-card")}${fmt(fatSeg)} já na fatura ${MES3[Number(proxMes.slice(5)) - 1]}</button>` : ""}</div></div>`;
   const rec = `<div class="vb"><button class="vl" data-consid="receita|ok"><span>Receitas do mês</span><b class="num">${fmt(r.rec)}</b></button>
     ${barraPartes([[r.recOk, "b1"], [r.recFalta, "b4"]], r.rec)}
     <div class="vleg"><button data-consid="receita|ok"><i class="b1"></i>${fmt(r.recOk)} recebidas</button><button data-consid="receita|falta"><i class="b4"></i>${fmt(r.recFalta)} a receber</button></div></div>`;
@@ -1022,6 +1025,7 @@ ligar.inicio = () => {
   document.querySelectorAll("[data-irrel]").forEach((b) => (b.onclick = () => { S.aba = "relatorios"; S.rf = { per: { t: "mes", ym: S.mes }, rel: "es", det: b.dataset.irrel === "benef" ? "benef" : "" }; guardarFiltro(); desenhar(); scrollTo(0, 0); }));
   const ai = $(".atalhos [data-abririnv]"); if (ai) ai.onclick = abrirInvestimentos;
   const fm = $(".atalhos [data-fatmes]"); if (fm) fm.onclick = () => abrirFaturasMes(S.mes);
+  const fsg = $("[data-fatseg]"); if (fsg) fsg.onclick = () => abrirFaturasMes(fsg.dataset.fatseg);
   document.querySelectorAll(".topo-n [data-consid]").forEach((b) => (b.onclick = () => { const [t, q] = b.dataset.consid.split("|"); verConsiderado(t, q, S.mes); }));
   $("#lista").onclick = (e) => {
     const oi = e.target.closest("[data-ordini]");
