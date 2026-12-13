@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.42";
+const VERSAO_APP = "3.43";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -1288,7 +1288,7 @@ ${benefs.length ? `- Benefícios (VA/VR): ${R(benefs.reduce((t, c) => t + saldoC
   // fixos
   if (S.d.fixos.length) L.push(`FIXOS / RECORRENTES (valor atual; o que mudou nos últimos 3 meses)\n${S.d.fixos.filter((f) => !f.fim || f.fim > am).map((f) => {
     const a = valorFixoMes(f, somaMes(am, -3)), b = valorFixoMes(f, am), nome = esconder ? cat(f.cat).nome : f.nota || cat(f.cat).nome;
-    return `- ${f.tipo === "despesa" ? "Despesa" : "Receita"}: ${nome} · ${ehSoma(f) ? `sem valor fixo, vai somando as compras do mês · este mês até agora ${R(realFixoMes(f, am))} · previsão (média real dos últimos 2 meses) ${R(mediaSoma(f))}` : f.varia ? `valor médio ${R(f.valor)} · dia previsto ${f.dia} (até confirmar conta a média; confirmado, vale o valor real)` : `${R(f.valor)} · todo dia ${f.dia}`}${f.cartao && ehCart(f.cartao) ? ` · no cartão ${cartao(f.cartao).nome}` : ""}${!f.varia && a && b && a.v !== b.v ? ` · era ${R(a.v)} há 3 meses` : ""}`; }).join("\n")}\n`);
+    return `- ${f.tipo === "despesa" ? "Despesa" : "Receita"}: ${nome} · ${ehSoma(f) ? `sem valor fixo, vai somando as compras do mês · este mês até agora ${R(realFixoMes(f, am))} · previsão deste mês (média real dos 2 meses anteriores) ${R(mediaSoma(f))} · previsão dos próximos meses (média dos 2 últimos meses com compras, contando este) ${R(mediaSoma(f, somaMes(am, 1)))}` : f.varia ? `valor médio ${R(f.valor)} · dia previsto ${f.dia} (até confirmar conta a média; confirmado, vale o valor real)` : `${R(f.valor)} · todo dia ${f.dia}`}${f.cartao && ehCart(f.cartao) ? ` · no cartão ${cartao(f.cartao).nome}` : ""}${!f.varia && a && b && a.v !== b.v ? ` · era ${R(a.v)} há 3 meses` : ""}`; }).join("\n")}\n`);
   // cartões
   if (S.d.cartoes.length) L.push(`CARTÕES DE CRÉDITO\n${S.d.cartoes.map((c) => {
     const fs = Array.from({ length: 9 }, (_, k) => somaMes(am, k - 5)).map((ym) => { const f = infoFatura(c.id, ym); return f.total ? `${nomeMesC(ym)} ${R(f.total)}${ym > am ? " (prevista)" : f.falta ? " (falta pagar " + R(f.falta) + ")" : " (paga)"}` : ""; }).filter(Boolean);
@@ -1904,16 +1904,22 @@ function relInv(P, det) {
 // Previsão = média real dos 2 meses completos antes do mês atual (só os meses desde o começo dele).
 const ehSoma = (f) => f && f.varia === "soma";
 const realFixoMes = (f, ym) => somaV(S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym));
-function mediaSoma(f) {
-  const am = mesAtual(), ms = [somaMes(am, -1), somaMes(am, -2)].filter((m) => m >= f.inicio && (!f.fim || m < f.fim));
-  return ms.length ? Math.round(ms.reduce((t, m) => t + realFixoMes(f, m), 0) / ms.length) : 0;
+// Previsão do recorrente "vai somando" para o mês ym:
+//  - mês atual: média dos 2 meses anteriores (mês com compra ligada sempre conta, mesmo antes do "Começa em")
+//  - meses seguintes: média dos 2 últimos meses com compras lançadas, contando o mês atual
+function mediaSoma(f, ym = mesAtual()) {
+  const am = mesAtual(), media = (ms) => (ms.length ? Math.round(ms.reduce((t, m) => t + realFixoMes(f, m), 0) / ms.length) : 0);
+  if (ym <= am) return media([somaMes(am, -1), somaMes(am, -2)].filter((m) => realFixoMes(f, m) > 0 || (m >= f.inicio && (!f.fim || m < f.fim))));
+  const ms = [];
+  for (let m = am, i = 0; i < 24 && ms.length < 2; m = somaMes(m, -1), i++) if (realFixoMes(f, m) > 0) ms.push(m);
+  return media(ms);
 }
 // O que ainda falta até a previsão (mês atual e próximos): entra no "a pagar", como um fixo ainda não confirmado
 function somaPendentes(ym) {
   const am = mesAtual();
   if (ym < am) return [];
   return S.d.fixos.filter((f) => ehSoma(f) && f.inicio <= ym && (!f.fim || ym < f.fim)).map((f) => {
-    const md = mediaSoma(f), real = realFixoMes(f, ym);
+    const md = mediaSoma(f, ym), real = realFixoMes(f, ym);
     return { ...f, dia: ym === am ? Number(hoje().slice(8)) : 1, valor: Math.max(0, md - real), media: md, real, ehSomaPend: true };
   }).filter((x) => x.valor > 0);
 }
@@ -1922,7 +1928,7 @@ function valorFixoMes(f, ym) {
     if (!(f.inicio <= ym && (!f.fim || ym < f.fim))) { const r = realFixoMes(f, ym); return r ? { v: r, st: "ok" } : null; }
     const am = mesAtual(), real = realFixoMes(f, ym);
     if (ym < am) return { v: real, st: "ok" };
-    const md = mediaSoma(f);
+    const md = mediaSoma(f, ym);
     return real >= md ? { v: real, st: ym === am ? "ok" : "prev", real } : { v: md, st: "prev", real };
   }
   const ls = S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym);
@@ -2008,7 +2014,7 @@ function relUmFixo(P, f) {
     <div class="livre-pct">${varios ? `no período: ${fmt(real.reduce((t, x) => t + x.v, 0))}` : xr ? stTxt(xr.st) : "fora do período do recorrente"} · ${f.tipo === "receita" ? "receita" : "despesa"} ${ehSoma(f) ? `que vai somando (média de 2 meses ${fmt(mediaSoma(f))})` : f.varia ? `com valor previsto (média ${fmt(f.valor)})` : `fixa de ${fmt(f.valor)}`}</div>`;
   let corpo = `<div class="box"><table class="ano"><tr><th>Mês</th><th>Valor</th><th>Situação</th></tr>${rows.map((x) => `<tr class="${x.m === am ? "atual" : ""}" data-irmes="${x.m}"><td>${mesCurto(x.m)}${x.m.slice(0, 4) !== am.slice(0, 4) ? "/" + x.m.slice(2, 4) : ""}</td><td class="num ${x.st === "prev" ? "cz" : ""}">${x.st && x.st !== "pulou" ? fmt(x.v) : "—"}</td><td>${(ehSoma(f) && x.st === "prev" && x.r ? `já foi ${fmt(x.r)} · ${stTxt(x.st)}` : stTxt(x.st))}</td></tr>`).join("")}
     <tr class="tot"><td>Média</td><td class="num">${fmt(md)}</td><td></td></tr></table></div>
-    <div class="box"><h3>Como está cadastrado</h3>${ehSoma(f) ? `${linhaValor("Tipo", "Vai somando")}${linhaValor("Previsão", fmt(mediaSoma(f)), "", "média real dos últimos 2 meses")}` : `${linhaValor(f.varia ? "Valor médio" : "Valor", fmt(f.valor))}${linhaValor(f.varia ? "Dia previsto" : "Todo dia", String(f.dia))}`}
+    <div class="box"><h3>Como está cadastrado</h3>${ehSoma(f) ? `${linhaValor("Tipo", "Vai somando")}${linhaValor("Previsão deste mês", fmt(mediaSoma(f)), "", "média real dos 2 meses anteriores")}${linhaValor("Previsão dos próximos meses", fmt(mediaSoma(f, somaMes(mesAtual(), 1))), "", "média dos 2 últimos meses com compras, contando este")}` : `${linhaValor(f.varia ? "Valor médio" : "Valor", fmt(f.valor))}${linhaValor(f.varia ? "Dia previsto" : "Todo dia", String(f.dia))}`}
       ${linhaValor("Começa em", nomeMes(f.inicio))}${f.fim ? linhaValor("Último mês", nomeMes(somaMes(f.fim, -1))) : ""}
       ${linhaValor(f.tipo === "receita" ? "Entra em" : "Pago com", ehSoma(f) ? "varia (cada compra diz)" : esc(temCartao(f.cartao) ? cartao(f.cartao).nome : (S.d.contas.find((x) => x.id === f.conta) || { nome: "—" }).nome))}</div>
     <button class="btn contorno" style="margin-top:12px" data-editfixo="${f.id}">Editar recorrente</button>`;
