@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.50";
+const VERSAO_APP = "3.51";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -1593,6 +1593,7 @@ const PEDIDO_IA = {
   gastos: "1. Onde estou gastando mais e o que está fora do normal.\n2. O que dá para cortar ou reduzir, com valores.\n3. Padrões (dias, lugares, formas de pagamento).\n4. Se faltar informação, me pergunte antes de concluir.",
   receitas: "1. De onde vem meu dinheiro e quanto depende de cada fonte.\n2. Variações entre os meses e o que ainda falta receber.\n3. Riscos (renda concentrada, atrasos) e ideias para aumentar a renda.",
   fixos: "1. Avalie minhas receitas e despesas fixas e quanto fica livre por mês.\n2. Quais fixos pesam mais e quais dá para renegociar ou cortar.\n3. Se o livre é suficiente e quanto eu deveria guardar.",
+  prev: "1. Olhe meu saldo previsto dia a dia e diga se vai faltar dinheiro e quando.\n2. O que eu posso adiar, antecipar ou cortar para não ficar negativo, com valores.\n3. Se faltar informação, me pergunte.",
   es: "1. Confira o saldo: saldo inicial + entradas − saídas tem que dar o saldo final. Aponte qualquer diferença.\n2. Se eu enviar o extrato do banco junto, compare linha a linha e mostre o que está diferente (falta, sobra, valor ou data errada).\n3. Para onde o dinheiro está indo.",
   cartoes: "1. Confira cada fatura: a soma das compras tem que dar o total da fatura. Aponte qualquer diferença.\n2. Se eu enviar a fatura do banco junto, compare compra por compra e mostre o que está diferente (compra faltando, sobrando, valor, data, parcela ou fatura errada).\n3. Quanto do meu limite está comprometido com parcelas futuras.",
   inv: "1. Avalie meus investimentos e empréstimos: rendimento, riscos e o que está para receber.\n2. Se alguma parcela está atrasada ou se algo não fecha, aponte.\n3. Sugestões para melhorar o rendimento.",
@@ -1657,6 +1658,11 @@ ${[...f.itens].sort((a, b) => a.data.localeCompare(b.data)).map((l) => `${l.data
     const ms = variosMeses(P) ? P.meses : Array.from({ length: 6 }, (_, i) => somaMes(P.mes, i - 5));
     L.push(`TOTAIS POR MÊS (mês; receitas fixas; despesas fixas; livre)\n${ms.map((m) => { const r = totFixos(m, "receita"), d = totFixos(m, "despesa"); return `${m}${m > mesAtual() ? " (previsto)" : ""}; ${R(r)}; ${R(d)}; ${R(r - d)}`; }).join("\n")}\n`);
     L.push(`CADA RECORRENTE — nome; tipo; valor cadastrado; dia; começa em; e o valor de cada mês (real / previsto / média / pulou)\n${fs.map((f) => `${nomeFx(f)}; ${f.tipo}; ${f.varia ? "média " : ""}${R(f.valor)}; dia ${f.dia}; desde ${f.inicio}${f.fim ? `; até ${somaMes(f.fim, -1)}` : ""}\n  ${ms.map((m) => { const x = valorFixoMes(f, m); return `${m}: ${!x ? "—" : x.st === "pulou" ? "pulou" : `${R(x.v)} ${x.st === "ok" ? "real" : f.varia ? "média" : "previsto"}`}`; }).join(" | ")}`).join("\n")}\n`);
+  } else if (rel === "prev") {
+    const contas = det.startsWith("conta:") ? S.d.contas.filter((c) => c.id === det.slice(6)) : S.d.contas.filter((c) => !ehBenef(c)), ids = new Set(contas.map((c) => c.id));
+    const ini = contas.reduce((t, c) => t + saldoConta(c.id, hj), 0); let sd = ini;
+    const ev = P.ate < hj ? [] : previsaoSaldo(P.ate, ids);
+    L.push(`SALDO HOJE (${hj}): ${R(ini)}\nPREVISTO ATÉ ${P.ate} — data; o que; valor; saldo depois\n${ev.map((e) => { sd += e.valor; return `${e.data}; ${e.rot}; ${e.valor > 0 ? "+" : "−"}${R(Math.abs(e.valor))}; ${R(sd)}`; }).join("\n")}\n`);
   } else if (rel === "es") {
     const contas = det === "benef" ? S.d.contas.filter(ehBenef) : det.startsWith("conta:") ? S.d.contas.filter((c) => c.id === det.slice(6)) : S.d.contas.filter((c) => !ehBenef(c));
     const ids = new Set(contas.map((c) => c.id)), ate = P.ate > hj ? hj : P.ate;
@@ -1693,6 +1699,7 @@ function resumoEnvioIA(per, rel, det) {
     receitas: "totais, cada receita (data, categoria, valor, conta), fixas a confirmar e planos/empréstimos",
     fixos: "receitas fixas, despesas fixas e livre de cada mês, e o valor de cada recorrente mês a mês",
     es: "saldo inicial e final de cada conta e cada entrada e saída (data, tipo, valor)",
+    prev: "saldo de hoje e tudo que ainda vai entrar e sair até o fim do período, dia a dia",
     cartoes: "cada fatura (total, pago, vencimento), os pagamentos, cada compra (data, valor, parcela) e as parcelas que ainda vão cair",
     inv: "saldo de cada investimento, as movimentações e o que está para receber",
   }[rel];
@@ -1757,6 +1764,7 @@ const RELS = [
   ["receitas", "Receitas", "trending-up", "De onde veio o dinheiro: salário, vales, extras"],
   ["fixos", "Fixos", "repeat", "Receitas fixas − despesas fixas = livre"],
   ["es", "Contas e saldo", "wallet", "O que entrou e saiu de cada conta e o saldo"],
+  ["prev", "Saldo previsto", "calendar-clock", "Vai faltar dinheiro? O saldo dia a dia até o fim do período"],
   ["cartoes", "Cartões", "credit-card", "Faturas, compras e parcelas de cada cartão"],
   ["inv", "Investimentos", "piggy-bank", "Aplicações, resgates e rendimentos"],
 ];
@@ -2084,6 +2092,66 @@ function esMov(de, ate, ids) {
   for (const d of S.d.dividas || []) { if (ids.has(d.conta) && d.data >= de && d.data <= ate) E += d.valor; for (const p of d.pagos) if (ids.has(p.conta) && p.data >= de && p.data <= ate) Sx += p.valor; }
   return { E, Sx };
 }
+// Saldo previsto: parte do saldo de hoje e soma o que ainda vai acontecer (lançamentos com data futura, fixos a confirmar,
+// faturas a pagar, recebimentos de empréstimos). Compra no cartão não mexe no saldo: entra na fatura.
+function previsaoSaldo(ate, ids) {
+  const hj = hoje(), ev = [], add = (data, valor, rot, tipo) => { if (valor) ev.push({ data: data < hj ? hj : data, valor, rot, tipo }); };
+  const principal = S.d.contas.find((c) => ids.has(c.id)) ? [...ids][0] : null;
+  for (const l of S.d.lancs) {
+    if (l.data <= hj || l.data > ate) continue;
+    const nm = l.nota || (l.cat ? cat(l.cat).nome : "");
+    if (l.tipo === "receita" && ids.has(l.conta)) add(l.data, l.valor, nm, "rec");
+    else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) add(l.data, -valorEf(l), nm, "des");
+    else if (l.tipo === "aplic" && ids.has(l.conta)) add(l.data, -l.valor, `Aplicação · ${invest(l.inv).nome}`, "inv");
+    else if (l.tipo === "resg" && ids.has(l.conta)) add(l.data, l.valor, `Resgate · ${invest(l.inv).nome}`, "inv");
+    else if (l.tipo === "fatura" && ids.has(l.conta)) add(l.data, -l.valor, `Fatura ${cartao(l.cartao).nome}`, "fat");
+    else if (l.tipo === "transf") { if (ids.has(l.conta) && !ids.has(l.destino)) add(l.data, -l.valor, "Transferência", "tr"); if (ids.has(l.destino) && !ids.has(l.conta)) add(l.data, l.valor, "Transferência", "tr"); }
+  }
+  const fatExtra = {}; // fixos a confirmar no cartão entram na fatura deles
+  for (let m = mesAtual(); m <= ate.slice(0, 7); m = somaMes(m, 1)) {
+    for (const f of [...fixosPendentes(m), ...somaPendentes(m)]) {
+      const d = f.ehSomaPend ? (m === mesAtual() ? hj : `${m}-01`) : dataFixo(f, m), nm = f.nota || cat(f.cat).nome;
+      if (temCartao(f.cartao)) { const fm = faturaDe(f.cartao, d < hj ? hj : d), k = f.cartao + "|" + fm; fatExtra[k] = (fatExtra[k] || 0) + f.valor; continue; }
+      const c = f.conta && S.d.contas.some((x) => x.id === f.conta) ? f.conta : principal;
+      if (!ids.has(c)) continue;
+      add(d, f.tipo === "receita" ? f.valor : -f.valor, `${nm} (${f.tipo === "receita" ? "receita fixa" : "fixo"} a confirmar)`, f.tipo === "receita" ? "rec" : "des");
+    }
+    for (const x of progAReceber(m)) if (ids.has(principal)) add(x.data, x.valor, `${x.inv.nome} (a receber)`, "inv");
+  }
+  // faturas: o que falta pagar de cada fatura que vence até a data (as vencidas entram hoje)
+  if (principal) for (const c of S.d.cartoes) {
+    const ms = new Set(); for (const l of S.d.lancs) if (l.cartao === c.id && l.tipo === "despesa") ms.add(faturaDoLanc(l));
+    for (const k of Object.keys(fatExtra)) if (k.startsWith(c.id + "|")) ms.add(k.split("|")[1]);
+    for (const m of ms) { const venc = vencimentoData(c.id, m); if (venc > ate) continue; const falta = infoFatura(c.id, m).falta + (fatExtra[c.id + "|" + m] || 0); if (falta > 0 && (venc >= hj || infoFatura(c.id, m).falta > 0)) add(venc, -falta, `Fatura ${c.nome} ${MES3[Number(m.slice(5)) - 1]}`, "fat"); }
+  }
+  ev.sort((a, b) => a.data.localeCompare(b.data) || b.valor - a.valor);
+  return ev;
+}
+function relPrev(P, det) {
+  const hj = hoje(), contas = det.startsWith("conta:") ? S.d.contas.filter((c) => c.id === det.slice(6)) : S.d.contas.filter((c) => !ehBenef(c));
+  const ids = new Set(contas.map((c) => c.id));
+  if (P.ate < hj) return { k: "", corpo: `<div class="box"><p class="vazio">${ic("calendar-clock")}O saldo previsto olha para a frente. Escolha este mês, o próximo ou um período que ainda não acabou.</p></div>` };
+  const ate = P.ate, ini = contas.reduce((t, c) => t + saldoConta(c.id, hj), 0), ev = previsaoSaldo(ate, ids);
+  let s = ini, min = { v: ini, d: hj }; const pontos = [{ d: hj, v: ini }];
+  for (const e of ev) { s += e.valor; e.saldo = s; if (s < min.v) min = { v: s, d: e.data }; pontos.push({ d: e.data, v: s }); }
+  const fim = s, prox = min.v < 0 ? ev.find((e) => e.data > min.d && e.valor > 0) : null;
+  const k = `<div class="kps">${kpi("Hoje", fmt(ini), contas.length > 1 ? `${contas.length} contas` : esc(contas[0]?.nome || ""), "verde")}${kpi("Menor saldo", `${min.v < 0 ? "− " : ""}${fmt(Math.abs(min.v))}`, `dia ${dataCurta(min.d)}`, min.v < 0 ? "verm" : "amarelo")}${kpi(`Em ${dataCurta(ate)}`, `${fim < 0 ? "− " : ""}${fmt(Math.abs(fim))}`, "se tudo acontecer", fim < 0 ? "verm" : "verde")}</div>`;
+  // gráfico do saldo dia a dia
+  const W = 340, H = 130, d0 = dataLocal(hj), dias = Math.max(1, diasAte(ate, hj)), vs = pontos.map((p) => p.v), mx = Math.max(0, ...vs), mn = Math.min(0, ...vs), esc2 = (v) => H - 14 - ((v - mn) / (mx - mn || 1)) * (H - 28);
+  const xs = (d) => Math.round((diasAte(d, hj) / dias) * (W - 10)) + 5;
+  let path = `M${xs(hj)},${esc2(ini)}`; let ult = ini; for (const p of pontos.slice(1)) { path += ` L${xs(p.d)},${esc2(ult)} L${xs(p.d)},${esc2(p.v)}`; ult = p.v; } path += ` L${W - 5},${esc2(ult)}`;
+  const graf = `<svg viewBox="0 0 ${W} ${H}" class="prev-graf"><line x1="0" x2="${W}" y1="${esc2(0)}" y2="${esc2(0)}" stroke="#ddd" stroke-dasharray="4 4"/><path d="${path}" fill="none" stroke="${min.v < 0 ? "#C0392B" : "#E8590C"}" stroke-width="2.5"/>
+    ${min.v < ini ? `<circle cx="${xs(min.d)}" cy="${esc2(min.v)}" r="4.5" fill="${min.v < 0 ? "#C0392B" : "#E8590C"}"/><text x="${Math.min(W - 60, Math.max(4, xs(min.d) - 20))}" y="${Math.min(H - 2, esc2(min.v) + 16)}" font-size="11" fill="#888">dia ${dataCurta(min.d)}</text>` : ""}</svg>`;
+  const alerta = min.v < 0 ? `<div class="prev-alerta">${ic("calendar-clock")}<span>Dia <b>${dataCurta(min.d)}</b> seu saldo fica em <b>− ${fmtR(Math.abs(min.v))}</b>.${prox ? ` A próxima entrada é ${esc(prox.rot)} (+ ${fmt(prox.valor)}) em ${dataCurta(prox.data)}.` : ""}</span></div>`
+    : `<div class="prev-alerta ok">${ic("check")}<span>Pelo que está previsto, o saldo não fica negativo até ${dataCurta(ate)}.</span></div>`;
+  let lista = "", dAnt = "";
+  for (const e of ev) { if (e.data !== dAnt) { lista += `<div class="dia-cab"><span>${nomeDia(e.data)}</span><span></span></div>`; dAnt = e.data; }
+    lista += `<div class="rl prev-l"><span>${esc(e.rot)}<small>saldo depois: <b class="${e.saldo < 0 ? "neg" : ""}">${e.saldo < 0 ? "− " : ""}${fmt(Math.abs(e.saldo))}</b></small></span><b class="num ${e.valor > 0 ? "pos" : ""}">${e.valor > 0 ? "+ " : "− "}${fmt(Math.abs(e.valor))}</b></div>`; }
+  const corpo = `<div class="box">${alerta}${graf}</div>
+    <div class="box sem-pad"><h3 class="h3pad">O que ainda vai acontecer<span>${ev.length}</span></h3>${lista || `<p class="vazio" style="padding:12px">Nada previsto até ${dataCurta(ate)}.</p>`}</div>
+    <p class="rel-nota">Previsão a partir do saldo de hoje. Entram: lançamentos com data futura, fixos ainda não confirmados, faturas a pagar (com os fixos no cartão) e recebimentos de empréstimos. Compras no cartão não mexem no saldo até a fatura ser paga.</p>`;
+  return { k, corpo };
+}
 function relES(P, det) {
   const hj = hoje(), ate = P.ate > hj ? hj : P.ate;
   const contas = det === "benef" ? S.d.contas.filter(ehBenef) : det.startsWith("conta:") ? S.d.contas.filter((c) => c.id === det.slice(6)) : S.d.contas.filter((c) => !ehBenef(c));
@@ -2376,12 +2444,13 @@ function opcoesDetalhe(rel) {
     ...tagsOp(), ...pesOp(), ...cats("receita"), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "fixos") return [{ valor: "", rotulo: "Receitas e despesas", icone: "repeat", sub: "Receitas fixas − despesas fixas = livre" }, { valor: "des", rotulo: "Só despesas fixas", icone: "receipt" }, { valor: "assin", rotulo: "Só assinaturas", icone: "tv", sub: "Custo por mês e por ano" }, { valor: "rec", rotulo: "Só receitas fixas", icone: "trending-up" },
     ...S.d.fixos.map((f) => ({ valor: "fx:" + f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, sub: `${f.tipo === "receita" ? "receita" : "despesa"} · ${ehSoma(f) ? `vai somando · média ${fmtR(mediaSoma(f))}` : `${f.varia ? "média " : ""}${fmtR(f.valor)}`}`, grupo: "Um recorrente" }))];
+  if (rel === "prev") return [{ valor: "", rotulo: "Todas as contas", icone: "wallet", sub: "Sem os benefícios (VA/VR)" }, ...S.d.contas.filter((c) => !ehBenef(c)).map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "es") return [{ valor: "", rotulo: "Todas as contas", icone: "wallet" }, ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket" }] : []), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "cartoes") return [{ valor: "", rotulo: "Todos os cartões", icone: "credit-card" }, ...S.d.cartoes.map((c) => ({ valor: c.id, rotulo: c.nome, icone: "credit-card", grupo: "Um cartão" }))];
   return [{ valor: "", rotulo: "Todos os investimentos", icone: "piggy-bank" }, ...S.d.invest.map((i) => ({ valor: i.id, rotulo: i.nome, icone: i.icone, sub: i.tipo, grupo: "Um investimento" }))];
 }
 function rotuloDetalhe(rel, det) { const o = opcoesDetalhe(rel).find((x) => x.valor === det); return o ? o.rotulo : opcoesDetalhe(rel)[0].rotulo; }
-const RELF = { resumo: relResumo, gastos: relGastos, receitas: relReceitas, fixos: relFixos, es: relES, cartoes: relCartoes, inv: relInv };
+const RELF = { prev: relPrev, resumo: relResumo, gastos: relGastos, receitas: relReceitas, fixos: relFixos, es: relES, cartoes: relCartoes, inv: relInv };
 
 function telaRelatorios() {
   const f = filtroRel();
