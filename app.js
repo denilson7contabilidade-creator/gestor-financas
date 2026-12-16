@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.44";
+const VERSAO_APP = "3.45";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -28,6 +28,7 @@ function lerValor(txt) {
 const p2 = (n) => String(n).padStart(2, "0");
 const hoje = () => { const d = new Date(); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
 const mesAtual = () => hoje().slice(0, 7);
+const somaDias = (iso, n) => { const [a, m, d] = iso.split("-").map(Number), x = new Date(a, m - 1, d + n); return `${x.getFullYear()}-${p2(x.getMonth() + 1)}-${p2(x.getDate())}`; };
 function somaMes(ym, n) {
   let [a, m] = ym.split("-").map(Number);
   m += n; a += Math.floor((m - 1) / 12); m = ((m - 1) % 12 + 12) % 12 + 1;
@@ -2967,9 +2968,30 @@ function abrirEditor(l, opc = {}) {
       vistos.add(k);
       (x.cat === E.cat ? mesma : outras).push(x);
     }
-    const lista = [...mesma, ...outras].slice(0, 5);
-    box.hidden = !lista.length;
-    box.innerHTML = lista.map((x) => `<button type="button" data-n="${esc(x.nota)}" data-nc="${x.cat || ""}">${ic("clock")}${esc(x.nota)}</button>`).join("");
+    // Favoritos: compras que você repete do mesmo jeito (nota + categoria + forma), 3 vezes ou mais nos últimos 120 dias.
+    // Um toque preenche nota, categoria e forma de pagamento; só falta o valor.
+    const favs = [];
+    if (!digitado && !editando && !opc.fixo && !E.lig) {
+      const desde = somaDias(hoje(), -120), cont = {};
+      for (const x of S.d.lancs) {
+        if (x.tipo !== E.tipo || !x.nota || !x.nota.trim() || x.data < desde || x.div || x.fixo) continue;
+        const forma = x.cartao ? "cartao:" + x.cartao : "conta:" + x.conta, k = sem(x.nota) + "|" + x.cat + "|" + forma;
+        const o = (cont[k] ||= { n: 0, nota: x.nota.trim(), cat: x.cat, forma, ult: "" }); o.n++; if (x.data > o.ult) o.ult = x.data;
+      }
+      favs.push(...Object.values(cont).filter((o) => o.n >= 3 && S.d.categorias.some((c) => c.id === o.cat) && (o.forma.startsWith("cartao:") ? temCartao(o.forma.slice(7)) : S.d.contas.some((c) => c.id === o.forma.slice(6))))
+        .sort((a, b) => b.n - a.n || b.ult.localeCompare(a.ult)).slice(0, 4));
+    }
+    const notasFav = new Set(favs.map((o) => sem(o.nota)));
+    const lista = [...mesma, ...outras].filter((x) => !notasFav.has(sem(x.nota))).slice(0, 5 - Math.min(favs.length, 3));
+    box.hidden = !lista.length && !favs.length;
+    box.innerHTML = favs.map((o, i) => `<button type="button" class="fav" data-fav="${i}">${ic("star")}${esc(o.nota)} · ${esc(o.forma.startsWith("cartao:") ? cartao(o.forma.slice(7)).nome : conta(o.forma.slice(6)).nome)}</button>`).join("")
+      + lista.map((x) => `<button type="button" data-n="${esc(x.nota)}" data-nc="${x.cat || ""}">${ic("clock")}${esc(x.nota)}</button>`).join("");
+    box.querySelectorAll("[data-fav]").forEach((b) => (b.onclick = () => {
+      const o = favs[Number(b.dataset.fav)];
+      nota.value = E.nota = o.nota; E.cat = o.cat;
+      if (o.forma.startsWith("cartao:")) { E.cartao = o.forma.slice(7); E.fatMes = null; } else { E.cartao = null; E.conta = o.forma.slice(6); }
+      pintarCorpo(); pintarChips(); pintarSugestoes();
+    }));
     box.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => {
       nota.value = E.nota = b.dataset.n;
       // usa também a categoria que costuma acompanhar essa nota

@@ -1099,3 +1099,6 @@ button.box.rs-fx { display: block; width: 100%; text-align: left; font: inherit;
 .cdv-tot { text-align: center; margin: 6px 0 14px; } .cdv-tot b { display: block; font-size: 26px; } .cdv-tot small { color: #777; font-size: 12.5px; }
 
 .vb .b3 { background: repeating-linear-gradient(45deg, #2BB673 0 4px, #8FDDB5 4px 8px); }
+/* v3.45 favoritos */
+.sug button.fav { background: #FFF1E8; border-color: #F5C4A8; color: #8A3A0C; }
+.sug button.fav svg.ic { color: #E8590C; }
