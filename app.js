@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.46";
+const VERSAO_APP = "3.47";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -161,6 +161,7 @@ function dadosIniciais() {
     fixos: [],
     pulados: [],
     invest: [],
+    pessoas: [],
     categorias: [
       ...DESPESAS_PADRAO.map(([n, i]) => D(n, i)),
       ...RECEITAS_PADRAO.map(([n, i]) => R(n, i)),
@@ -191,6 +192,7 @@ async function abrirSessao(u, chaveBytes, dados) {
   S.d.fixos ||= [];
   S.d.pulados ||= [];
   S.d.invest ||= [];
+  S.d.pessoas ||= [];
   migrarPlanos(S.d);
   const migrou = migrarCategorias(S.d);
   S.mes = mesAtual();
@@ -391,6 +393,37 @@ function abrirRendimentos(inv, ym) {
 const totalDiv = (g) => compras().filter((x) => x.div === g).reduce((t, x) => t + x.valor, 0);
 // Estorno (compra devolvida/cancelada): a despesa passa a valer o que sobrou. No cartão, o crédito entra na fatura
 // em que o estorno caiu (ou na da própria compra, se ainda não fechou). Fora do cartão, o dinheiro volta para a conta.
+// Etiqueta de evento (#Natal2026) e "para quem" (pessoa): campos opcionais do lançamento
+const tagsUsadas = () => { const o = {}; for (const l of S.d.lancs) if (l.tag) o[l.tag] = o[l.tag] > l.data ? o[l.tag] : l.data; return Object.keys(o).sort((a, b) => o[b].localeCompare(o[a])); };
+const pessoa = (id) => S.d.pessoas.find((p) => p.id === id) || { id, nome: "Pessoa" };
+const pessoasOrdem = () => { const u = {}; for (const l of S.d.lancs) if (l.pessoa) u[l.pessoa] = u[l.pessoa] > l.data ? u[l.pessoa] : l.data; return [...S.d.pessoas].sort((a, b) => (u[b.id] || "").localeCompare(u[a.id] || "") || a.nome.localeCompare(b.nome)); };
+async function escolherTag(atual) {
+  const v = await escolher("Etiqueta de evento", [...tagsUsadas().map((t) => ({ valor: t, rotulo: "#" + t, icone: "tag" })), { valor: "+", rotulo: "Nova etiqueta…", icone: "plus", sub: "Ex.: Natal2026, Aniversário Theo, Viagem" }, ...(atual ? [{ valor: "-", rotulo: "Sem etiqueta", icone: "x" }] : [])], atual);
+  if (v === null || v === undefined) return undefined;
+  if (v === "-") return "";
+  if (v !== "+") return v;
+  const t = await pedirTexto("Nova etiqueta", "Nome do evento", "Ex.: Natal2026");
+  return t ? t.replace(/^#+/, "").replace(/\s+/g, "") : undefined;
+}
+async function escolherPessoa(atual, titulo = "Para quem") {
+  const v = await escolher(titulo, [...pessoasOrdem().map((p) => ({ valor: p.id, rotulo: p.nome, icone: "user-round" })), { valor: "+", rotulo: "Nova pessoa…", icone: "plus" }, ...(atual ? [{ valor: "-", rotulo: "Ninguém (é meu)", icone: "x" }] : [])], atual);
+  if (v === null || v === undefined) return undefined;
+  if (v === "-") return "";
+  if (v !== "+") return v;
+  const n = await pedirTexto("Nova pessoa", "Nome", "Ex.: Isabela");
+  if (!n) return undefined;
+  const ex = S.d.pessoas.find((p) => p.nome.toLowerCase() === n.toLowerCase());
+  if (ex) return ex.id;
+  const p = { id: novoId(), nome: n }; S.d.pessoas.push(p); return p.id;
+}
+function pedirTexto(titulo, rotulo, ph) {
+  return new Promise((ok) => {
+    let resp = null;
+    const el = abrirCamada(`<h2>${esc(titulo)}</h2><form data-f><label>${esc(rotulo)}<input name="t" maxlength="40" placeholder="${esc(ph || "")}" required></label><div class="botoes"><button class="btn preto">OK</button></div></form>`, { aoFechar: () => ok(resp) });
+    setTimeout(() => el.querySelector("input").focus(), 50);
+    $("[data-f]", el).onsubmit = (e) => { e.preventDefault(); resp = e.target.t.value.trim() || null; fechar(); };
+  });
+}
 const valorEf = (l) => l.valor - (l.estorno ? Math.min(l.valor, l.estorno.valor) : 0);
 const comEf = (l) => (l.estorno ? { ...l, valor: valorEf(l), valorOrig: l.valor } : l);
 const faturaCredito = (l) => { const a = faturaDoLanc(l), b = faturaDe(l.cartao, l.estorno.data); return a > b ? a : b; };
@@ -1057,6 +1090,8 @@ function itemLanc(l, comData) {
     if (l.compraParc) partes.push(`em ${l.compraParc.t}x de ${fmt(l.compraParc.cada)}`);
     else if (l.parc) partes.push(`${l.parc.n}/${l.parc.t}`);
     if (l.fixo) partes.push(`${ic("repeat")}Fixo`);
+    if (l.pessoa) partes.push(`${ic("user-round")}${esc(pessoa(l.pessoa).nome)}`);
+    if (l.tag) partes.push(`<span class="tag-l">#${esc(l.tag)}</span>`);
   }
   if (l.credito) { const o = S.d.lancs.find((x) => x.id === l.id); titulo = `Estorno · ${titulo}`; sinal = "+ "; partes.unshift(`compra de ${dataCurta(o ? o.data : l.data)}`); }
   else if (l.estorno) partes.push(`<b class="est">${l.valor <= 0 ? "estornada" : `estorno de ${fmt(l.estorno.valor)}`} em ${dataCurta(l.estorno.data)}</b>`);
@@ -1392,7 +1427,7 @@ function gerarTextoIAFiltro({ per, rel, det, esconder }) {
   const nInv = {}; S.d.invest.forEach((i, k) => (nInv[i.id] = esconder ? `${i.tipo || "Investimento"} ${k + 1}` : i.nome));
   const conta = (id) => (S.d.contas.find((c) => c.id === id) || {}).nome || "conta";
   const forma = (l) => (temCartao(l.cartao) ? `cartão ${cartao(l.cartao).nome}` : l.conta ? conta(l.conta) : "");
-  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.compraParc ? `; compra em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total)` : l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.div ? `; parte de uma compra de ${R(totalDiv(l.div))} paga em mais de uma forma` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
+  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.compraParc ? `; compra em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total)` : l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.div ? `; parte de uma compra de ${R(totalDiv(l.div))} paga em mais de uma forma` : ""}${l.tag ? `; evento #${l.tag}` : ""}${l.pessoa ? `; para ${pessoa(l.pessoa).nome}` : ""}${l.estorno ? `; estornada (${R(l.estorno.valor)})` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
   const filtro = rotuloDetalhe(rel, det);
   L.push(`Você é um consultor financeiro pessoal. Abaixo está UM RECORTE dos dados do meu app de finanças (Gestor de Finanças), gerado em ${dataCurta(hj)}/${hj.slice(0, 4)}.
 Analise SOMENTE estes dados.
@@ -1655,6 +1690,8 @@ function passaGasto(x, det) {
   if (det === "vista") return !temCartao(x.cartao) && !ehDeBenef(x);
   if (det === "fixos") return ehDeFixo(x);
   if (det === "var") return !ehDeFixo(x);
+  if (det.startsWith("tag:")) return x.tag === det.slice(4);
+  if (det.startsWith("pes:")) return x.pessoa === det.slice(4);
   return true;
 }
 function dadosGastos(P, det) {
@@ -1679,7 +1716,13 @@ function relGastos(P, det) {
     ${kpi("Pago", fmt(g.pago), g.cart ? `${fmt(g.cart)} em fat. seguinte` : `${pct(g.pago, g.total)}% do total`, "verde")}
     ${kpi("A pagar", fmt(g.aPagar), "", "amarelo")}</div>`;
   let corpo = linhas.length ? blocoMesAMes(linhas, cols) : "";
-  if (det.startsWith("cat:")) {
+  if (det.startsWith("tag:") || det.startsWith("pes:")) {
+    const por = {}; for (const l of g.itens) por[l.cat] = (por[l.cat] || 0) + l.valor;
+    const ord = Object.entries(por).sort((a, b) => b[1] - a[1]), max = ord.length ? ord[0][1] : 1;
+    corpo += `<div class="box"><h3>Por categoria</h3>${ord.map(([id, v]) => { const c = cat(id); return linhaBarra(`data-det="cat:${id}"`, c.icone, c.cor, c.nome, v, max, `<span>${pct(v, g.total)}% do total</span>`); }).join("") || `<p class="vazio">Nada no período.</p>`}</div>`;
+    const todos = [...g.itens].sort((a, b) => b.data.localeCompare(a.data));
+    corpo += `<div class="box sem-pad"><h3 class="h3pad">Lançamentos<span>${todos.length}</span></h3><div class="lista-rel">${todos.map((l) => itemLanc(l, true)).join("")}</div></div>`;
+  } else if (det.startsWith("cat:")) {
     const todos = [...g.itens].sort((a, b) => b.data.localeCompare(a.data));
     corpo += `<div class="box sem-pad"><h3 class="h3pad">Lançamentos<span>${todos.length}</span></h3><div class="lista-rel">${todos.map((l) => itemLanc(l, true)).join("") || `<p class="vazio">Nenhum gasto nessa categoria.</p>`}</div></div>`;
   } else {
@@ -1694,6 +1737,19 @@ function relGastos(P, det) {
       corpo += `<div class="box"><h3>Como foi pago</h3>${linhaBarra('data-det="cartao"', "credit-card", "", "No cartão de crédito", somaV(cartao), mx)}
         ${linhaBarra('data-det="vista"', "arrow-left-right", "", "Débito / Pix / dinheiro", somaV(vista), mx)}${ben.length ? linhaBarra('data-lista="ben"', "ticket", "", "Benefícios (VA/VR)", somaV(ben), mx) : ""}</div>`;
       relGastos.ben = ben;
+      const comP = g.itens.filter((l) => l.pessoa);
+      if (comP.length) {
+        const pp = {}; for (const l of comP) { const o = (pp[l.pessoa] ||= { v: 0, cats: {} }); o.v += l.valor; o.cats[l.cat] = (o.cats[l.cat] || 0) + l.valor; }
+        const ordP = Object.entries(pp).sort((a, b) => b[1].v - a[1].v), mxP = ordP[0][1].v;
+        corpo += `<div class="box"><h3>Para quem<span>${fmt(somaV(comP))} de ${fmt(g.total)}</span></h3>${ordP.map(([id, o]) => linhaBarra(`data-det="pes:${id}"`, "user-round", "", pessoa(id).nome, o.v, mxP,
+          `<span>${Object.entries(o.cats).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, v]) => `${esc(cat(c).nome)} ${fmt(v)}`).join(" · ")}</span>`)).join("")}</div>`;
+      }
+      const comT = g.itens.filter((l) => l.tag);
+      if (comT.length) {
+        const tt = {}; for (const l of comT) tt[l.tag] = (tt[l.tag] || 0) + l.valor;
+        const ordT = Object.entries(tt).sort((a, b) => b[1] - a[1]), mxT = ordT[0][1];
+        corpo += `<div class="box"><h3>Eventos (etiquetas)</h3>${ordT.map(([t, v]) => linhaBarra(`data-det="tag:${esc(t)}"`, "tag", "", "#" + t, v, mxT, "")).join("")}</div>`;
+      }
     }
     if (g.fixos.length) corpo += `<div class="box"><h3>Fixos ainda não confirmados<span>${fmt(somaV(g.fixos))}</span></h3>${g.fixos.map((f) => { const c = cat(f.cat);
       return `<div class="rl"><span>${esc(f.nota || c.nome)}<small>${f.ehSomaPend ? `vai somando · previsão ${fmt(f.media)}, já foi ${fmt(f.real)}` : `${f.varia ? "média · " : ""}dia ${dataCurta(f.data)}`}</small></span><b class="num">${fmt(f.valor)}</b></div>`; }).join("")}</div>`;
@@ -1709,6 +1765,8 @@ function passaReceita(x, det) {
   if (det === "avulsas") return !ehDeFixo(x);
   if (det.startsWith("cat:")) return x.cat === det.slice(4);
   if (det.startsWith("conta:")) return x.conta === det.slice(6);
+  if (det.startsWith("tag:")) return x.tag === det.slice(4);
+  if (det.startsWith("pes:")) return x.pessoa === det.slice(4);
   return true;
 }
 function dadosReceitas(P, det) {
@@ -2080,6 +2138,8 @@ function relUmFixo(P, f) {
 // 2º filtro: escolher o assunto
 const escolherAssunto = (atual) => escolher("O que você quer analisar?", RELS.map(([valor, rotulo, icone, sub]) => ({ valor, rotulo, icone, sub })), atual);
 // Opções do 3º filtro ("Filtrar por"), conforme o assunto
+const tagsOp = () => tagsUsadas().map((t) => ({ valor: "tag:" + t, rotulo: "#" + t, icone: "tag", grupo: "Um evento (etiqueta)" }));
+const pesOp = () => pessoasOrdem().map((p) => ({ valor: "pes:" + p.id, rotulo: p.nome, icone: "user-round", grupo: "Para quem" }));
 function opcoesDetalhe(rel) {
   const cats = (tipo) => S.d.categorias.filter((c) => c.tipo === tipo).map((c) => ({ valor: "cat:" + c.id, rotulo: c.nome, icone: c.icone, grupo: "Uma categoria" }));
   if (rel === "resumo") return [{ valor: "", rotulo: "Tudo", icone: "chart-pie" }];
@@ -2088,10 +2148,10 @@ function opcoesDetalhe(rel) {
     ...(S.d.cartoes.length > 1 ? [{ valor: "cartao", rotulo: "Todos os cartões de crédito", icone: "credit-card", grupo: "Forma de pagamento" }] : []),
     ...S.d.cartoes.map((c) => ({ valor: "cart:" + c.id, rotulo: c.nome, icone: "credit-card", sub: "cartão de crédito", grupo: "Forma de pagamento" })),
     { valor: "vista", rotulo: "Débito, Pix ou dinheiro", icone: "arrow-left-right", sub: "Saiu direto da conta", grupo: "Forma de pagamento" },
-    ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket", grupo: "Forma de pagamento" }] : []), ...cats("despesa")];
+    ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket", grupo: "Forma de pagamento" }] : []), ...tagsOp(), ...pesOp(), ...cats("despesa")];
   if (rel === "receitas") return [{ valor: "", rotulo: "Todas", icone: "trending-up", sub: "Inclui recebimentos de planos e empréstimos" },
     { valor: "fixas", rotulo: "Só fixas", icone: "repeat", sub: "Salário, vales…", grupo: "Tipo de receita" }, { valor: "avulsas", rotulo: "Só avulsas", icone: "plus", sub: "Extras, vendas, reembolsos…", grupo: "Tipo de receita" },
-    ...cats("receita"), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
+    ...tagsOp(), ...pesOp(), ...cats("receita"), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "fixos") return [{ valor: "", rotulo: "Receitas e despesas", icone: "repeat", sub: "Receitas fixas − despesas fixas = livre" }, { valor: "des", rotulo: "Só despesas fixas", icone: "receipt" }, { valor: "rec", rotulo: "Só receitas fixas", icone: "trending-up" },
     ...S.d.fixos.map((f) => ({ valor: "fx:" + f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, sub: `${f.tipo === "receita" ? "receita" : "despesa"} · ${ehSoma(f) ? `vai somando · média ${fmtR(mediaSoma(f))}` : `${f.varia ? "média " : ""}${fmtR(f.valor)}`}`, grupo: "Um recorrente" }))];
   if (rel === "es") return [{ valor: "", rotulo: "Todas as contas", icone: "wallet" }, ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket" }] : []), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
@@ -2391,14 +2451,14 @@ function abrirDividir(ctx) {
     el.querySelectorAll("[data-n]").forEach((sel) => (sel.onchange = () => { ctx.partes[sel.dataset.n].n = Number(sel.value); }));
     el.querySelectorAll("[data-tira]").forEach((b) => (b.onclick = () => { ctx.partes.splice(Number(b.dataset.tira), 1); pintar(); }));
     $("[data-mais]", el).onclick = () => { const usadas = new Set(ctx.partes.map((p) => p.forma)); const o = formas.find((x) => !usadas.has(x.v)) || formas[0]; ctx.partes.push({ v: 0, forma: o.v, n: 1 }); pintar(); };
-    $("[data-volta]", el).onclick = () => trocarCamada(() => abrirEditor(null, ctx.confirma ? { fixo: f, ym: ctx.ym } : { voltaDiv: true, lig: f ? f.id : "", modelo: { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, valor: ctx.alvo || 0, data: ctx.data } }));
+    $("[data-volta]", el).onclick = () => trocarCamada(() => abrirEditor(null, ctx.confirma ? { fixo: f, ym: ctx.ym } : { voltaDiv: true, lig: f ? f.id : "", modelo: { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, valor: ctx.alvo || 0, data: ctx.data, tag: ctx.tag, pessoa: ctx.pessoa } }));
     $("[data-conf]", el).onclick = async () => {
       if (ctx.partes.some((p) => !(p.v > 0))) return ($("[data-e]", el).textContent = "Coloque o valor de cada parte (ou tire a parte vazia).");
       if (ctx.alvo && total() !== ctx.alvo) return ($("[data-e]", el).textContent = `As partes somam ${fmtR(total())}, mas a compra é de ${fmtR(ctx.alvo)}.`);
       const dv = ctx.partes.length > 1 ? novoId() : null;
       for (const p of ctx.partes) {
         const [k, id] = p.forma.split(":");
-        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}) };
+        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}), ...(ctx.tag ? { tag: ctx.tag } : {}), ...(ctx.pessoa ? { pessoa: ctx.pessoa } : {}) };
         if (k === "cartao" && p.n > 1) {
           const cada = Math.floor(p.v / p.n), sobra = p.v - cada * p.n, g = novoId();
           for (let i = 0; i < p.n; i++) S.d.lancs.push({ ...base, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(ctx.data, i), parc: { n: i + 1, t: p.n, g } });
@@ -2545,6 +2605,7 @@ function abrirEditor(l, opc = {}) {
   }
   // ligação com um recorrente (editar um lançamento: "é o Salário de outubro")
   const ligAntes = editando ? l.fixo || "" : "";
+  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || "";
   E.lig = ligAntes || (opc.voltaDiv && opc.lig) || "";
   if (E.conta && !S.d.contas.some((c) => c.id === E.conta)) E.conta = S.d.contas[0]?.id;
   if (E.cartao && !S.d.cartoes.some((c) => c.id === E.cartao)) E.cartao = null;
@@ -2708,8 +2769,10 @@ function abrirEditor(l, opc = {}) {
     const podeLig = (editando ? !l.parc : !opc.fixo && !E.repetir) && (E.tipo === "despesa" || E.tipo === "receita") && S.d.fixos.some((f) => f.tipo === E.tipo);
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
+    const extra = E.tipo === "despesa" || E.tipo === "receita"
+      ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "";
     const div = !editando && !E.repetir && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
-    box.innerHTML = pagoCom + parc + fat + lig + div + (E.cartao && limiteCartao(E.cartao) ? `<div class="lim-ed" data-limed></div>` : "");
+    box.innerHTML = pagoCom + parc + fat + lig + extra + div + (E.cartao && limiteCartao(E.cartao) ? `<div class="lim-ed" data-limed></div>` : "");
     pintarLimite();
     const bdv = $("[data-dividir]", box);
     if (bdv) bdv.onclick = () => {
@@ -2717,11 +2780,15 @@ function abrirEditor(l, opc = {}) {
       const r = calc(), fx = opc.fixo || (E.lig ? fixoPorId(E.lig) : null), v = r.valor > 0 ? r.valor : fx ? fx.valor : 0;
       const p1 = { v, forma: E.cartao ? "cartao:" + E.cartao : "conta:" + E.conta, n: E.cartao ? E.parcelas || 1 : 1 };
       const outra = S.d.contas.find((c) => "conta:" + c.id !== p1.forma);
-      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0,
+      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0, tag: E.tag, pessoa: E.pessoa,
         partes: [p1, { v: 0, forma: outra ? "conta:" + outra.id : p1.forma, n: 1 }] };
       if (ctx.alvo) p1.v = 0; // com o valor da compra digitado, você distribui; a última parte recebe o que faltar
       trocarCamada(() => abrirDividir(ctx));
     };
+    const btg = $("[data-tag]", box);
+    if (btg) btg.onclick = async () => { const t = await escolherTag(E.tag); if (t !== undefined) { E.tag = t; pintarChips(); } };
+    const bps = $("[data-pessoa]", box);
+    if (bps) bps.onclick = async () => { const p = await escolherPessoa(E.pessoa); if (p !== undefined) { E.pessoa = p; pintarChips(); } };
     const bl = $("[data-lig]", box);
     if (bl) bl.onclick = async () => {
       const ym = E.data.slice(0, 7);
@@ -2906,6 +2973,7 @@ function abrirEditor(l, opc = {}) {
     if (E.tipo === "transf") Object.assign(base, { conta: E.conta, destino: E.destino });
     else Object.assign(base, { cat: E.cat, conta: E.cartao ? null : E.conta, cartao: E.cartao || null });
     if (base.cartao && E.fatMes) base.fatMes = E.fatMes;
+    if (E.tipo === "despesa" || E.tipo === "receita") { if (E.tag) base.tag = E.tag; if (E.pessoa) base.pessoa = E.pessoa; }
 
     let msg = "Lançamento adicionado.";
     const parcelado = (E.cartao || E.tipo === "receita") && E.parcelas > 1;
@@ -2921,6 +2989,8 @@ function abrirEditor(l, opc = {}) {
       const alvo = S.d.lancs.find((x) => x.id === l.id);
       Object.assign(alvo, base);
       if (!base.fatMes) delete alvo.fatMes;
+      // etiqueta e pessoa valem para a compra inteira (todas as parcelas)
+      for (const x of alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo]) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; }
       if (!alvo.cartao && alvo.tipo !== "receita") delete alvo.parc;
       msg = "Alterações salvas.";
       if (E.lig && (fixoPorId(E.lig) || {}).tipo !== alvo.tipo) E.lig = ""; // mudou de despesa para receita (ou o contrário)
@@ -3975,7 +4045,7 @@ function abrirBusca() {
     const t = sem(q.value.trim());
     if (t.length < 2) { res.innerHTML = `<p class="vazio">${ic("search")}Digite pelo menos 2 letras.</p>`; return; }
     const achados = juntarDivididas(compras().filter((l) => {
-      const txt = [l.nota, l.cat && cat(l.cat).nome, l.cartao && cartao(l.cartao).nome, l.conta && conta(l.conta).nome, fmt(l.valor), l.tipo === "fatura" ? "fatura" : "", l.tipo === "transf" ? "transferencia" : "", l.inv && invest(l.inv).nome, ehInvest(l.tipo) ? "investimento " + MOVS[l.tipo] : ""].map(sem).join(" ");
+      const txt = [l.nota, l.tag && "#" + l.tag, l.pessoa && pessoa(l.pessoa).nome, l.cat && cat(l.cat).nome, l.cartao && cartao(l.cartao).nome, l.conta && conta(l.conta).nome, fmt(l.valor), l.tipo === "fatura" ? "fatura" : "", l.tipo === "transf" ? "transferencia" : "", l.inv && invest(l.inv).nome, ehInvest(l.tipo) ? "investimento " + MOVS[l.tipo] : ""].map(sem).join(" ");
       return txt.includes(t);
     })).sort((a, b) => b.data.localeCompare(a.data));
     if (!achados.length) { res.innerHTML = `<p class="vazio">${ic("search")}Nada encontrado.</p>`; return; }
