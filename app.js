@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.43";
+const VERSAO_APP = "3.44";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -351,6 +351,41 @@ function juntarDivididas(lista) {
     g.cartao = null; g.conta = null; g.compraParc = null; g.parc = null;
   }
   return out;
+}
+// Início ("últimos lançados"): os rendimentos de cada investimento no mês viram UMA linha, junto com os resgates
+// que só tiram o rendimento (mesmo dia e mesmo valor). Resgate de outro valor e aplicação continuam separados.
+function juntarRendimentos(lista, ym) {
+  const grupos = {}, out = [], livres = lista.filter((l) => l.tipo === "rend" && !l.prog && !l.acordo && !l.perda);
+  const doRend = new Set(); // resgates que só tiram um rendimento (cada rendimento casa com um resgate só)
+  for (const l of lista) if (l.tipo === "resg" && !l.prog) { const i = livres.findIndex((r) => r.inv === l.inv && r.data === l.data && r.valor === l.valor); if (i >= 0) { doRend.add(l.id); livres.splice(i, 1); } }
+  for (const l of lista) {
+    let k = null;
+    if (l.tipo === "rend" && !l.prog && !l.acordo) k = l.inv;
+    else if (doRend.has(l.id)) k = l.inv;
+    if (!k) { out.push(l); continue; }
+    if (!grupos[k]) { grupos[k] = { id: `rend:${k}|${ym}`, tipo: "rendg", inv: k, data: l.data, partesRend: [], valor: 0 }; out.push(grupos[k]); }
+    const g = grupos[k]; g.partesRend.push(l); if (l.data > g.data) g.data = l.data;
+    if (l.tipo === "rend") g.valor += l.perda ? -l.valor : l.valor;
+  }
+  for (const g of Object.values(grupos)) if (g.partesRend.length === 1) out[out.indexOf(g)] = g.partesRend[0];
+  return out;
+}
+// Lista dos rendimentos juntados; cada um abre o editor normal
+function abrirRendimentos(inv, ym) {
+  const el = abrirCamada(`<div data-rendg></div>`);
+  const pintar = () => {
+    const g = juntarRendimentos(compras().filter((l) => l.data.startsWith(ym)), ym).find((x) => x.partesRend && x.inv === inv);
+    if (!g) return fechar();
+    const i = invest(inv), ps = [...g.partesRend].sort((a, b) => b.data.localeCompare(a.data) || (a.tipo === "rend" ? -1 : 1));
+    $("[data-rendg]", el).innerHTML = `<h2>${esc(i.nome)}</h2><p class="dv-sub">${nomeMes(ym)}</p>
+      <div class="cdv-tot"><small>Rendeu no mês</small><b class="num">${fmtR(g.valor)}</b><small>${ps.length} lançamentos</small></div>
+      <div class="cartao-box">${ps.map((x) => itemLanc(x, true)).join("")}</div>
+      <div class="botoes"><button class="btn leve" data-volta>Fechar</button></div>`;
+    el.querySelectorAll("[data-lanc]").forEach((b) => (b.onclick = () => abrirLanc(b.dataset.lanc)));
+    $("[data-volta]", el).onclick = () => fechar();
+  };
+  abrirRendimentos.repintar = pintar;
+  pintar();
 }
 const totalDiv = (g) => compras().filter((x) => x.div === g).reduce((t, x) => t + x.valor, 0);
 function compras() {
@@ -812,7 +847,7 @@ function telaInicio() {
     return `<div class="dia-cab${d === hj ? " hoje" : ""}${n > 0 ? " futuro" : ""}"><span>${nomeDia(d)} ${extra}</span><span class="num">${res || ""}</span></div>`;
   };
   if (porLanc) {
-    corpo += doMes.map((l) => itemLanc(l, true)).join("");
+    corpo += juntarRendimentos(doMes, S.mes).sort((x, y) => quandoLancado(y) - quandoLancado(x)).map((l) => itemLanc(l, true)).join("");
     if (pend.length) {
       corpo += `<div class="dia-cab futuro"><span>Ainda vão acontecer em ${MESES[m - 1]}</span><span></span></div>`;
       const pd = [...pend].sort((x, y) => x.data.localeCompare(y.data));
@@ -977,9 +1012,15 @@ const secaoFamilia = () => `<section class="secao"><h2>Apps da família</h2><div
 // Ordem da lista do Início: "lanc" (últimos lançados primeiro, padrão) ou "dia" (agrupado por data)
 const ordemInicio = () => { try { return localStorage.getItem("gf_ordem_inicio") || "lanc"; } catch { return "lanc"; } };
 // Momento em que o lançamento foi criado: o id começa com Date.now() em base 36
-const quandoLancado = (l) => parseInt(String(l.partesDiv ? l.partesDiv[0].id : l.id).slice(0, 8), 36) || 0;
+const quandoLancado = (l) => l.partesRend ? Math.max(...l.partesRend.map(quandoLancado)) : parseInt(String(l.partesDiv ? l.partesDiv[0].id : l.id).slice(0, 8), 36) || 0;
 
 function itemLanc(l, comData) {
+  if (l.partesRend) {
+    const i = invest(l.inv), nr = l.partesRend.filter((x) => x.tipo === "rend").length, ns = l.partesRend.length - nr;
+    return `<button class="item" data-lanc="${l.id}">${bola(i.icone, corInv(i))}
+    <span class="meio"><div>${esc(i.nome)}</div><small>${comData === true ? dataCurta(l.data) + " · " : ""}${nr} rendimento${nr > 1 ? "s" : ""}${ns ? ` · ${ns} resgate${ns > 1 ? "s" : ""} do rendimento` : ""} · toque para ver</small></span>
+    <span class="val num">${l.valor < 0 ? "- " : "+ "}${fmt(Math.abs(l.valor))}</span></button>`;
+  }
   if (l.prog && ehInvest(l.tipo)) return itemReceb(l, comData);
   let icone, titulo, sub = "", sinal, cor = null;
   const partes = comData === true ? [dataCurta(l.data)] : [];
@@ -1050,6 +1091,7 @@ ligar.inicio = () => {
 
 function abrirLanc(id) {
   if (String(id).startsWith("div:")) return abrirCompraDividida(id.slice(4));
+  if (String(id).startsWith("rend:")) { const [inv, ym] = id.slice(5).split("|"); return abrirRendimentos(inv, ym); }
   const l = S.d.lancs.find((x) => x.id === id);
   if (!l) return;
   if (l.prog && ehInvest(l.tipo)) return abrirReceb(l);
@@ -2390,6 +2432,7 @@ function atualizarFundo() {
     if (verCategoria.repintar && $("[data-detcat]")) verCategoria.repintar();
     if (abrirFaturasMes.repintar && $("[data-fatmesc]")) abrirFaturasMes.repintar();
     if (abrirCompraDividida.repintar && $("[data-cdv]")) abrirCompraDividida.repintar();
+    if (abrirRendimentos.repintar && $("[data-rendg]")) abrirRendimentos.repintar();
     if (verConsiderado.repintar && $("[data-considc]")) verConsiderado.repintar();
     if (abrirInvestimentos.repintar && $("[data-invtela]")) abrirInvestimentos.repintar();
     if (verInvest.repintar && $(".inv-top")) verInvest.repintar();
