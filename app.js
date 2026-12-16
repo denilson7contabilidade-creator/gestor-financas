@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.48";
+const VERSAO_APP = "3.49";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -162,6 +162,7 @@ function dadosIniciais() {
     pulados: [],
     invest: [],
     pessoas: [],
+    dividas: [],
     categorias: [
       ...DESPESAS_PADRAO.map(([n, i]) => D(n, i)),
       ...RECEITAS_PADRAO.map(([n, i]) => R(n, i)),
@@ -193,6 +194,7 @@ async function abrirSessao(u, chaveBytes, dados) {
   S.d.pulados ||= [];
   S.d.invest ||= [];
   S.d.pessoas ||= [];
+  S.d.dividas ||= [];
   migrarPlanos(S.d);
   const migrou = migrarCategorias(S.d);
   S.mes = mesAtual();
@@ -473,6 +475,15 @@ function editarItens(E, aoOk) {
   };
   pintar();
 }
+// "Compra para outra pessoa" (l.paga = pessoa que vai te pagar): vai para a fatura/sai da conta normalmente, mas não conta
+// nas suas despesas. Quando a pessoa paga, l.recebido = { data, conta } e o dinheiro entra nessa conta (não é receita).
+function aReceber() {
+  const grupos = {};
+  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.paga && !l.recebido) { const k = l.parc ? "g:" + l.parc.g : l.id; (grupos[k] ||= []).push(l); }
+  const porP = {};
+  for (const gs of Object.values(grupos)) { const r = gs.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)), v = gs.reduce((t, x) => t + valorEf(x), 0); if (v <= 0) continue; const o = (porP[r.paga] ||= { pessoa: r.paga, total: 0, itens: [] }); o.total += v; o.itens.push({ l: r, v, gs }); }
+  return Object.values(porP).sort((a, b) => b.total - a.total);
+}
 const valorEf = (l) => l.valor - (l.estorno ? Math.min(l.valor, l.estorno.valor) : 0);
 const comEf = (l) => (l.estorno ? { ...l, valor: valorEf(l), valorOrig: l.valor } : l);
 const faturaCredito = (l) => { const a = faturaDoLanc(l), b = faturaDe(l.cartao, l.estorno.data); return a > b ? a : b; };
@@ -481,12 +492,13 @@ function compras() {
   for (const l of S.d.lancs) if (ehParcCartao(l)) (grupos[l.parc.g] ||= []).push(l);
   const out = [];
   for (const l of S.d.lancs) {
-    if (!ehParcCartao(l)) { out.push(comEf(l)); continue; }
+    if (!ehParcCartao(l)) { out.push(l.paga && l.tipo === "despesa" ? { ...l, valor: 0, valorOrig: valorEf(l), aReceber: true } : comEf(l)); continue; }
     const gs = grupos[l.parc.g];
     if (gs.reduce((a, b) => (b.parc.n < a.parc.n ? b : a)) !== l) continue; // só a 1ª parcela (a da compra) representa o grupo
     const outra = gs.find((x) => x !== l) || l, est = gs.find((x) => x.estorno);
     out.push({ ...l, valor: gs.reduce((t, x) => t + valorEf(x), 0), compraParc: { t: l.parc.t, cada: outra.valor },
       ...(est ? { estorno: { data: est.estorno.data, valor: gs.reduce((t, x) => t + (x.estorno ? Math.min(x.valor, x.estorno.valor) : 0), 0) }, valorOrig: gs.reduce((t, x) => t + x.valor, 0) } : {}) });
+    if (l.paga) { const u = out[out.length - 1]; u.valorOrig = u.valor; u.valor = 0; u.aReceber = true; }
   }
   return out;
 }
@@ -530,7 +542,10 @@ function saldoConta(id, ate) {
     else if (l.tipo === "transf") { if (l.conta === id) s -= l.valor; if (l.destino === id) s += l.valor; }
     else if (l.tipo === "aplic" && l.conta === id) s -= l.valor;
     else if (l.tipo === "resg" && l.conta === id) s += l.valor;
+    if (l.tipo === "despesa" && l.recebido && l.recebido.conta === id && l.recebido.data <= h) s += valorEf(l); // pessoa te pagou a compra
   }
+  // empréstimos que você pegou: o dinheiro que entrou e o que você já devolveu
+  for (const d of S.d.dividas || []) { if (d.conta === id && d.data <= h) s += d.valor; for (const p of d.pagos) if (p.conta === id && p.data <= h) s -= p.valor; }
   return s;
 }
 
@@ -926,7 +941,7 @@ function telaInicio() {
       <div class="pend-dir"><span class="val num">- ${fmt(f.falta)}</span><button class="pend-conf" data-pagar="${c.id}">Pagar</button></div></div>` });
   }
 
-  let corpo = lembreteBackup() + cartaoFamilia();
+  let corpo = lembreteBackup() + cartaoFamilia() + cartaoAReceber();
   const mesNome = MESES[m - 1].charAt(0).toUpperCase() + MESES[m - 1].slice(1);
   if (doMes.length || pend.length) {
     corpo += `<div class="lista-cab"><b>${mesNome}, ${porLanc ? "últimos lançados" : "dia a dia"}</b><button data-ordini="${porLanc ? "dia" : "lanc"}">${porLanc ? "Ver dia a dia" : "Últimos lançados"}</button></div>`;
@@ -1079,6 +1094,110 @@ const FAMILIA = [
 ];
 const ESTE_APP = "financas";
 const usaApp = (a) => { try { return !!localStorage.getItem(a.marca); } catch { return false; } };
+function cartaoAReceber() {
+  const ps = aReceber(); if (!ps.length) return "";
+  const tot = ps.reduce((t, p) => t + p.total, 0);
+  return `<button class="arec-card" data-areceber><span class="bola" style="background:#E8F7EF;color:#1B8A4B">${ic("hand-coins")}</span><span class="meio"><b>A receber de pessoas</b><small>${ps.slice(0, 3).map((p) => `${esc(pessoa(p.pessoa).nome)} ${fmt(p.total)}`).join(" · ")}${ps.length > 3 ? " · …" : ""}</small></span><b class="num">${fmtR(tot)}</b></button>`;
+}
+// Quem te deve por compras que você fez para outra pessoa. "Recebi" marca as compras e o dinheiro entra na conta escolhida.
+function abrirAReceber() {
+  const el = abrirCamada(`<div data-arc></div>`);
+  const pintar = () => {
+    const ps = aReceber(), rec = S.d.lancs.filter((l) => l.tipo === "despesa" && l.paga && l.recebido && l.recebido.data >= somaDias(hoje(), -45) && (!l.parc || l.parc.n === 1));
+    $("[data-arc]", el).innerHTML = `<h2>A receber</h2><p class="dv-sub">Compras que você fez para outras pessoas. Não contam nas suas despesas.</p>
+      ${ps.map((p, i) => `<div class="box arc-p"><div class="arc-cab"><b>${esc(pessoa(p.pessoa).nome)}</b><b class="num pos">${fmtR(p.total)}</b></div>
+        <div class="cartao-box">${p.itens.sort((a, b) => b.l.data.localeCompare(a.l.data)).map((x) => itemLanc(compras().find((c) => c.id === x.l.id) || x.l, true)).join("")}</div>
+        <button class="btn preto" data-recebi="${i}">Recebi de ${esc(pessoa(p.pessoa).nome)} · ${fmtR(p.total)}</button></div>`).join("") || `<p class="vazio">Ninguém te deve nada agora.</p>`}
+      ${rec.length ? `<div class="box sem-pad"><h3 class="h3pad">Recebidos nos últimos 45 dias</h3>${rec.map((l) => `<div class="rl"><span>${esc(l.nota || cat(l.cat).nome)}<small>${esc(pessoa(l.paga).nome)} pagou em ${dataCurta(l.recebido.data)} · ${esc(conta(l.recebido.conta).nome)}</small></span><button class="link" data-desf="${l.id}">desfazer</button></div>`).join("")}</div>` : ""}
+      <p class="dv-nota">Para marcar uma compra como "outra pessoa paga", use o botão ${ic("hand-coins")} ao lançar ou editar.</p>`;
+    el.querySelectorAll("[data-lanc]").forEach((b) => (b.onclick = () => abrirLanc(b.dataset.lanc)));
+    el.querySelectorAll("[data-recebi]").forEach((b) => (b.onclick = async () => {
+      const p = ps[Number(b.dataset.recebi)], contas = S.d.contas.filter((c) => !ehBenef(c));
+      const c = contas.length === 1 ? contas[0].id : await escolher("Entrou em qual conta?", contas.map((x) => ({ valor: x.id, rotulo: x.nome, icone: icConta(x) })), contas[0].id);
+      if (!c) return;
+      for (const x of p.itens) for (const g of x.gs) g.recebido = { data: hoje(), conta: c };
+      await salvar(); aviso(`Recebido de ${pessoa(p.pessoa).nome}: ${fmtR(p.total)} na ${conta(c).nome}.`); atualizarFundo(); pintar();
+    }));
+    el.querySelectorAll("[data-desf]").forEach((b) => (b.onclick = async () => {
+      const l = S.d.lancs.find((x) => x.id === b.dataset.desf); for (const g of l.parc ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g) : [l]) delete g.recebido;
+      await salvar(); atualizarFundo(); pintar();
+    }));
+  };
+  abrirAReceber.repintar = pintar;
+  pintar();
+}
+// Empréstimos: quem te deve (compras para outras pessoas + investimentos do tipo Empréstimo) e o que você deve
+const restaDivida = (d) => Math.max(0, d.valor - d.pagos.reduce((t, p) => t + p.valor, 0));
+const invEmprest = () => S.d.invest.filter((i) => i.tipo === "Empréstimo" && saldoInv(i.id) > 0);
+function resumoEmprestimos() {
+  const me = aReceber().reduce((t, p) => t + p.total, 0) + invEmprest().reduce((t, i) => t + saldoInv(i.id), 0), devo = S.d.dividas.reduce((t, d) => t + restaDivida(d), 0);
+  return me || devo ? [me ? `te devem ${fmtR(me)}` : "", devo ? `você deve ${fmtR(devo)}` : ""].filter(Boolean).join(" · ") : "Quem te deve e o que você deve";
+}
+function abrirEmprestimos() {
+  const el = abrirCamada(`<div data-emp></div>`);
+  const pintar = () => {
+    const ar = aReceber(), ivs = invEmprest(), ativos = S.d.dividas.filter((d) => restaDivida(d) > 0), quitadas = S.d.dividas.filter((d) => restaDivida(d) <= 0);
+    const totMe = ar.reduce((t, p) => t + p.total, 0) + ivs.reduce((t, i) => t + saldoInv(i.id), 0), totDevo = ativos.reduce((t, d) => t + restaDivida(d), 0);
+    $("[data-emp]", el).innerHTML = `<h2>Empréstimos e a receber</h2>
+      <div class="box"><h3>Me devem<span class="pos">${fmtR(totMe)}</span></h3>
+        ${ar.map((p) => `<button class="rl rl-bt" data-arc2><span>${esc(pessoa(p.pessoa).nome)}<small>${p.itens.length} compra${p.itens.length > 1 ? "s" : ""} que você fez para ${esc(pessoa(p.pessoa).nome)}</small></span><b class="num">${fmt(p.total)}</b></button>`).join("")}
+        ${ivs.map((i) => `<button class="rl rl-bt" data-inv="${i.id}"><span>${esc(i.nome)}<small>empréstimo (cadastrado em Investimentos)</small></span><b class="num">${fmt(saldoInv(i.id))}</b></button>`).join("")}
+        ${!ar.length && !ivs.length ? `<p class="vazio" style="padding:6px">Ninguém te deve agora.</p>` : ""}</div>
+      <div class="box"><h3>Eu devo<span class="neg">${fmtR(totDevo)}</span></h3>
+        ${ativos.map((d) => { const r = restaDivida(d), pg = d.valor - r; return `<button class="rl rl-bt" data-div="${d.id}"><span>${esc(pessoa(d.pessoa).nome)}${d.nota ? ` · ${esc(d.nota)}` : ""}<small>pegou ${fmt(d.valor)} em ${dataCurta(d.data)}${pg ? ` · devolveu ${fmt(pg)}` : ""}</small><i class="emp-bar"><i style="width:${Math.round((pg / d.valor) * 100)}%"></i></i></span><b class="num">${fmt(r)}</b></button>`; }).join("") || `<p class="vazio" style="padding:6px">Você não deve nada.</p>`}
+        <button class="btn leve" data-novadiv>${ic("plus")}Peguei dinheiro emprestado</button></div>
+      ${quitadas.length ? `<div class="box sem-pad"><h3 class="h3pad">Já devolvidos</h3>${quitadas.map((d) => `<button class="rl rl-bt" data-div="${d.id}" style="padding:10px 16px"><span>${esc(pessoa(d.pessoa).nome)}${d.nota ? ` · ${esc(d.nota)}` : ""}<small>${fmt(d.valor)} · quitado</small></span>${ic("check")}</button>`).join("")}</div>` : ""}
+      <p class="dv-nota">Emprestar para alguém: cadastre em Investimentos (tipo Empréstimo) ou, se for uma compra, marque "Outra pessoa paga?" ao lançar.</p>`;
+    el.querySelectorAll("[data-arc2]").forEach((b) => (b.onclick = abrirAReceber));
+    el.querySelectorAll("[data-inv]").forEach((b) => (b.onclick = () => verInvest(b.dataset.inv)));
+    el.querySelectorAll("[data-div]").forEach((b) => (b.onclick = () => verDivida(b.dataset.div)));
+    $("[data-novadiv]", el).onclick = () => editarDivida(null);
+  };
+  abrirEmprestimos.repintar = pintar;
+  pintar();
+}
+const opcContas = (comNenhuma) => [...(comNenhuma ? [`<option value="">Não passou por conta (dinheiro em mãos)</option>`] : []), ...S.d.contas.map((c) => `<option value="${c.id}">${esc(c.nome)}</option>`)].join("");
+async function editarDivida(d) {
+  let pes = d ? d.pessoa : "";
+  if (!pes) { const p = await escolherPessoa("", "De quem você pegou emprestado?"); if (!p) return; pes = p; }
+  const el = abrirCamada(`<h2>${d ? "Editar empréstimo" : "Peguei emprestado"}</h2><p class="dv-sub">de ${esc(pessoa(pes).nome)}</p><form data-f>
+    <label>Valor (R$)<input name="v" inputmode="decimal" value="${d ? nf2.format(d.valor / 100) : ""}" required></label>
+    <label>Para quê (opcional)<input name="n" maxlength="50" value="${d ? esc(d.nota || "") : ""}" placeholder="Ex.: conserto da moto"></label>
+    <div class="dois"><label>Data<input type="date" name="d" value="${d ? d.data : hoje()}" required></label><label>Entrou em<select name="c">${opcContas(true)}</select></label></div>
+    <p class="dv-nota">Não é receita: só entra no saldo da conta escolhida. Quando devolver, registre o pagamento aqui.</p><p class="erro" data-e></p>
+    <div class="botoes">${d ? `<button type="button" class="btn perigo" data-del>Apagar</button>` : ""}<button class="btn preto">Salvar</button></div></form>`);
+  el.querySelector("select[name=c]").value = d ? d.conta || "" : S.d.contas[0].id;
+  $("[data-f]", el).onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target, v = lerValor(f.v.value);
+    if (!Number.isFinite(v) || v <= 0) return ($("[data-e]", el).textContent = "Coloque o valor.");
+    const novo = { pessoa: pes, valor: v, nota: f.n.value.trim(), data: f.d.value, conta: f.c.value || null };
+    if (d) Object.assign(d, novo); else S.d.dividas.push({ id: novoId(), ...novo, pagos: [] });
+    await salvar(); fechar(); aviso("Empréstimo salvo."); atualizarFundo();
+  };
+  const dl = $("[data-del]", el);
+  if (dl) dl.onclick = async () => { if (!(await confirmar("Apagar este empréstimo?", "Apaga também os pagamentos registrados.", "Apagar", true))) return; S.d.dividas = S.d.dividas.filter((x) => x.id !== d.id); await salvar(); fechar(); atualizarFundo(); };
+}
+function verDivida(id) {
+  const el = abrirCamada(`<div data-vd></div>`);
+  const pintar = () => {
+    const d = S.d.dividas.find((x) => x.id === id); if (!d) return fechar();
+    const r = restaDivida(d);
+    $("[data-vd]", el).innerHTML = `<h2>${esc(pessoa(d.pessoa).nome)}${d.nota ? ` · ${esc(d.nota)}` : ""}</h2><p class="dv-sub">pegou ${fmtR(d.valor)} em ${dataCurta(d.data)}${d.conta ? ` · entrou na ${esc(conta(d.conta).nome)}` : ""}</p>
+      <div class="cdv-tot"><small>Falta devolver</small><b class="num">${fmtR(r)}</b><i class="emp-bar"><i style="width:${Math.round(((d.valor - r) / d.valor) * 100)}%"></i></i></div>
+      <div class="box sem-pad"><h3 class="h3pad">Pagamentos<span>${d.pagos.length}</span></h3>${d.pagos.map((p) => `<div class="rl"><span>${dataCurta(p.data)}<small>${p.conta ? esc(conta(p.conta).nome) : "em mãos"}</small></span><b class="num">${fmt(p.valor)}</b><button class="link" data-xp="${p.id}">tirar</button></div>`).join("") || `<p class="vazio" style="padding:10px">Nenhum pagamento ainda.</p>`}</div>
+      ${r > 0 ? `<form data-f class="box"><h3>Registrar pagamento</h3><div class="dois"><label>Valor<input name="v" inputmode="decimal" value="${nf2.format(r / 100)}"></label><label>Data<input type="date" name="d" value="${hoje()}"></label></div>
+        <label>Saiu de<select name="c">${opcContas(true)}</select></label><p class="erro" data-e></p><button class="btn preto">Registrar</button></form>` : `<p class="aviso-ok">${ic("check")}Quitado</p>`}
+      <div class="botoes"><button class="btn leve" data-ed>Editar empréstimo</button></div>`;
+    const sel = el.querySelector("select[name=c]"); if (sel) sel.value = S.d.contas[0].id;
+    const f = $("[data-f]", el);
+    if (f) f.onsubmit = async (e) => { e.preventDefault(); const v = lerValor(f.v.value); if (!Number.isFinite(v) || v <= 0 || v > r) return ($("[data-e]", el).textContent = `Valor entre 0,01 e ${fmt(r)}.`);
+      d.pagos.push({ id: novoId(), data: f.d.value, valor: v, conta: f.c.value || null }); await salvar(); aviso(v === r ? "Empréstimo quitado." : "Pagamento registrado."); atualizarFundo(); pintar(); };
+    el.querySelectorAll("[data-xp]").forEach((b) => (b.onclick = async () => { d.pagos = d.pagos.filter((p) => p.id !== b.dataset.xp); await salvar(); atualizarFundo(); pintar(); }));
+    $("[data-ed]", el).onclick = () => editarDivida(d);
+  };
+  verDivida.repintar = pintar;
+  pintar();
+}
 function cartaoFamilia() {
   const outro = FAMILIA.find((a) => a.id !== ESTE_APP && !usaApp(a));
   let dispensado = false; try { dispensado = !!outro && localStorage.getItem("gf_sem_familia_" + outro.id) === "1"; } catch {}
@@ -1145,6 +1264,11 @@ function itemLanc(l, comData) {
     if (l.pessoa) partes.push(`${ic("user-round")}${esc(pessoa(l.pessoa).nome)}`);
     if (l.tag) partes.push(`<span class="tag-l">#${esc(l.tag)}</span>`);
   }
+  if (l.paga && l.tipo === "despesa" && !l.credito) {
+    const rc = l.recebido || (l.partesDiv ? null : null);
+    partes.push(`<b class="arec">${ic("hand-coins")}${rc ? `${esc(pessoa(l.paga).nome)} pagou em ${dataCurta(rc.data)}` : `${esc(pessoa(l.paga).nome)} vai te pagar`}</b>`);
+    if (l.aReceber) { sub = partes.join(" · "); return `<button class="item areceber" data-lanc="${l.id}">${bola(icone, cor)}<span class="meio"><div>${esc(titulo)}</div><small>${sub}</small></span><span class="val num">${fmt(l.valorOrig)}</span></button>`; }
+  }
   if (l.credito) { const o = S.d.lancs.find((x) => x.id === l.id); titulo = `Estorno · ${titulo}`; sinal = "+ "; partes.unshift(`compra de ${dataCurta(o ? o.data : l.data)}`); }
   else if (l.estorno) partes.push(`<b class="est">${l.valor <= 0 ? "estornada" : `estorno de ${fmt(l.estorno.valor)}`} em ${dataCurta(l.estorno.data)}</b>`);
   sub = partes.join(" · ");
@@ -1166,6 +1290,7 @@ ligar.inicio = () => {
   document.querySelectorAll("[data-irrel]").forEach((b) => (b.onclick = () => { S.aba = "relatorios"; S.rf = { per: { t: "mes", ym: S.mes }, rel: "es", det: b.dataset.irrel === "benef" ? "benef" : "" }; guardarFiltro(); desenhar(); scrollTo(0, 0); }));
   const ai = $(".atalhos [data-abririnv]"); if (ai) ai.onclick = abrirInvestimentos;
   const fm = $(".atalhos [data-fatmes]"); if (fm) fm.onclick = () => abrirFaturasMes(S.mes);
+  const arc = $("[data-areceber]"); if (arc) arc.onclick = () => abrirAReceber();
   const fsg = $("[data-fatseg]"); if (fsg) fsg.onclick = () => abrirFaturasMes(fsg.dataset.fatseg);
   document.querySelectorAll(".topo-n [data-consid]").forEach((b) => (b.onclick = () => { const [t, q] = b.dataset.consid.split("|"); verConsiderado(t, q, S.mes); }));
   $("#lista").onclick = (e) => {
@@ -1954,7 +2079,9 @@ function esMov(de, ate, ids) {
     else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) Sx += valorEf(l);
     else if ((l.tipo === "fatura" || l.tipo === "aplic") && ids.has(l.conta)) Sx += l.valor;
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) Sx += l.valor; if (b && !a) E += l.valor; }
+    if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= de && l.recebido.data <= ate) E += valorEf(l);
   }
+  for (const d of S.d.dividas || []) { if (ids.has(d.conta) && d.data >= de && d.data <= ate) E += d.valor; for (const p of d.pagos) if (ids.has(p.conta) && p.data >= de && p.data <= ate) Sx += p.valor; }
   return { E, Sx };
 }
 function relES(P, det) {
@@ -1963,7 +2090,7 @@ function relES(P, det) {
   const ids = new Set(contas.map((c) => c.id));
   const ini = contas.reduce((t, c) => t + saldoConta(c.id, diaAntes(P.de)), 0);
   const fim = P.de > hj ? ini : contas.reduce((t, c) => t + saldoConta(c.id, ate), 0);
-  const ent = { rec: [], resg: [], tr: [] }, sai = { fat: [], vista: [], aplic: [], tr: [] };
+  const ent = { rec: [], resg: [], tr: [], dev: [] }, sai = { fat: [], vista: [], aplic: [], tr: [] };
   for (const l of S.d.lancs) {
     if (l.data < P.de || l.data > ate) continue;
     if (l.tipo === "receita" && ids.has(l.conta)) ent.rec.push(l);
@@ -1973,8 +2100,11 @@ function relES(P, det) {
     else if (l.tipo === "aplic" && ids.has(l.conta)) sai.aplic.push(l);
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) sai.tr.push(l); if (b && !a) ent.tr.push(l); }
   }
-  const E = somaV(ent.rec) + somaV(ent.resg) + somaV(ent.tr), Sx = somaV(sai.fat) + somaV(sai.vista) + somaV(sai.aplic) + somaV(sai.tr);
-  relES.listas = { fat: sai.fat, vista: sai.vista, aplic: sai.aplic, trs: sai.tr, resg: ent.resg, tre: ent.tr };
+  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= P.de && l.recebido.data <= ate) ent.dev.push({ ...l, valor: valorEf(l), data: l.recebido.data });
+  const empE = [], empS = [];
+  for (const d of S.d.dividas) { if (ids.has(d.conta) && d.data >= P.de && d.data <= ate) empE.push(d); for (const p of d.pagos) if (ids.has(p.conta) && p.data >= P.de && p.data <= ate) empS.push({ ...p, d }); }
+  const E = somaV(ent.rec) + somaV(ent.resg) + somaV(ent.tr) + somaV(ent.dev) + somaV(empE), Sx = somaV(sai.fat) + somaV(sai.vista) + somaV(sai.aplic) + somaV(sai.tr) + somaV(empS);
+  relES.listas = { fat: sai.fat, vista: sai.vista, aplic: sai.aplic, trs: sai.tr, resg: ent.resg, tre: ent.tr, dev: ent.dev };
   const cols = [{ k: "e", rot: "Entrou", bar: "r" }, { k: "s", rot: "Saiu", bar: "d" }, { k: "r", rot: "Sobrou", sinal: true }];
   const linhas = variosMeses(P) ? cortarInicio(P.meses.map((m) => { const f = perDoMes(P, m); if (f.de > hj) return { m, e: 0, s: 0, r: 0 }; const x = esMov(f.de, f.ate > hj ? hj : f.ate, ids); return { m, e: x.E, s: x.Sx, r: x.E - x.Sx }; }), cols) : [];
   const k = variosMeses(P)
@@ -1985,7 +2115,7 @@ function relES(P, det) {
   const mxS = Math.max(1, somaV(sai.fat), somaV(sai.vista), somaV(sai.aplic), somaV(sai.tr));
   const recCat = {}; for (const l of ent.rec) recCat[l.cat] = (recCat[l.cat] || 0) + l.valor;
   const recOrd = Object.entries(recCat).sort((a, b) => b[1] - a[1]);
-  const mxE = Math.max(1, ...recOrd.map((x) => x[1]), somaV(ent.resg), somaV(ent.tr));
+  const mxE = Math.max(1, ...recOrd.map((x) => x[1]), somaV(ent.resg), somaV(ent.tr), somaV(ent.dev));
   relES.recCat = ent.rec;
   let corpo = `<div class="box"><h3>Saldo ${det === "benef" ? "dos benefícios" : contas.length === 1 ? "da conta" : "das contas"}${ate < P.ate ? `<span>até hoje</span>` : ""}</h3>
       ${linhaValor(`Começou ${P.mes ? nomeMes(P.mes).split(" de ")[0] : "o período"} com`, fmt(ini))}${linhaValor("Entrou", "+ " + fmt(E), "pos")}${linhaValor("Saiu", "− " + fmt(Sx), "neg")}
@@ -1994,11 +2124,14 @@ function relES(P, det) {
       ${linhaBarra('data-lista="fat"', "credit-card", "", "Faturas de cartão pagas", somaV(sai.fat), mxS, subFat ? `<span>${subFat}</span>` : "")}
       ${linhaBarra('data-lista="vista"', "receipt", "", "Débito / Pix / dinheiro", somaV(sai.vista), mxS, `<span>${sai.vista.length} lançamento(s)</span>`)}
       ${sai.aplic.length ? linhaBarra('data-lista="aplic"', "piggy-bank", "", "Aplicações em investimentos", somaV(sai.aplic), mxS) : ""}
-      ${sai.tr.length ? linhaBarra('data-lista="trs"', "arrow-left-right", "", "Transferências para outras contas", somaV(sai.tr), mxS) : ""}</div>
+      ${sai.tr.length ? linhaBarra('data-lista="trs"', "arrow-left-right", "", "Transferências para outras contas", somaV(sai.tr), mxS) : ""}
+      ${empS.length ? linhaBarra('data-emprest', "handshake", "", "Empréstimos que você devolveu", somaV(empS), Math.max(mxS, somaV(empS)), `<span>${[...new Set(empS.map((p) => pessoa(p.d.pessoa).nome))].join(", ")}</span>`) : ""}</div>
     <div class="box"><h3>De onde entrou</h3>
       ${recOrd.map(([id, v]) => { const c = cat(id); return linhaBarra(`data-listacat="${id}"`, c.icone, c.cor, c.nome, v, mxE, "", "#34D399"); }).join("")}
       ${ent.resg.length ? linhaBarra('data-lista="resg"', "trending-up", "", "Resgates de investimentos", somaV(ent.resg), mxE, "", "#34D399") : ""}
       ${ent.tr.length ? linhaBarra('data-lista="tre"', "arrow-left-right", "", "Transferências recebidas", somaV(ent.tr), mxE, "", "#34D399") : ""}
+      ${empE.length ? linhaBarra('data-emprest', "handshake", "", "Empréstimos que você pegou", somaV(empE), Math.max(mxE, somaV(empE)), `<span>${[...new Set(empE.map((d) => pessoa(d.pessoa).nome))].join(", ")}</span>`, "#34D399") : ""}
+      ${ent.dev.length ? linhaBarra('data-lista="dev"', "hand-coins", "", "Pessoas que te pagaram", somaV(ent.dev), mxE, "<span>compras que você fez para elas</span>", "#34D399") : ""}
       ${!E ? `<p class="vazio" style="padding:8px">Nada entrou no período.</p>` : ""}</div>`;
   if (linhas.length) corpo += blocoMesAMes(linhas.filter((x) => x.m <= mesAtual()), cols, { nota: "Só até hoje: o que ainda não aconteceu não mexeu no saldo." });
   if (contas.length > 1) corpo += `<div class="box sem-pad"><h3 class="h3pad">Saldo de cada conta ${ate < P.ate ? "hoje" : `em ${dataCurta(ate)}`}</h3>${contas.map((c) => `<button class="linha-opc" data-det="conta:${c.id}"><span class="bola">${ic(icConta(c))}</span><span class="meio">${esc(c.nome)}${ehBenef(c) ? "<small>benefício</small>" : ""}</span><b class="num">${fmtR(saldoConta(c.id, ate))}</b></button>`).join("")}</div>`;
@@ -2296,13 +2429,14 @@ ligar.relatorios = () => {
   corpo.querySelectorAll("[data-fatmes]").forEach((b) => (b.onclick = () => abrirFaturasMes(f.per.ym || mesAtual())));
   const vm = corpo.querySelector("[data-vermais]"); if (vm) vm.onclick = () => { corpo.querySelectorAll(".lista-compras .mais").forEach((x) => x.classList.remove("mais")); vm.remove(); };
   const P = infoPer(f.per);
-  const nomes = { fat: "Faturas de cartão pagas", vista: "Débito / Pix / dinheiro", aplic: "Aplicações em investimentos", trs: "Transferências enviadas", resg: "Resgates de investimentos", tre: "Transferências recebidas" };
+  const nomes = { fat: "Faturas de cartão pagas", vista: "Débito / Pix / dinheiro", aplic: "Aplicações em investimentos", trs: "Transferências enviadas", resg: "Resgates de investimentos", tre: "Transferências recebidas", dev: "Pessoas que te pagaram" };
   corpo.querySelectorAll("[data-lista]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.lista;
     if (k === "ben") return verLista("Benefícios (VA/VR)", relGastos.ben || [], P.rot);
     if (k === "planos") return verLista("Planos e empréstimos recebidos", relReceitas.planos || [], P.rot);
     verLista(nomes[k], (relES.listas || {})[k] || [], P.rot);
   }));
+  corpo.querySelectorAll("[data-emprest]").forEach((b) => (b.onclick = abrirEmprestimos));
   corpo.querySelectorAll("[data-listacat]").forEach((b) => (b.onclick = () => verLista(cat(b.dataset.listacat).nome, (relES.recCat || []).filter((l) => l.cat === b.dataset.listacat), P.rot)));
   corpo.querySelectorAll("[data-listacart]").forEach((b) => (b.onclick = () => verLista(cat(b.dataset.listacart).nome, (relCartoes.itens || []).filter((l) => l.cat === b.dataset.listacart), P.rot)));
 };
@@ -2523,7 +2657,7 @@ function abrirDividir(ctx) {
       const dv = ctx.partes.length > 1 ? novoId() : null;
       for (const p of ctx.partes) {
         const [k, id] = p.forma.split(":");
-        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}), ...(ctx.tag ? { tag: ctx.tag } : {}), ...(ctx.pessoa ? { pessoa: ctx.pessoa } : {}), ...(ctx.itens && p === ctx.partes[0] ? { itens: ctx.itens } : {}) };
+        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}), ...(ctx.tag ? { tag: ctx.tag } : {}), ...(ctx.pessoa ? { pessoa: ctx.pessoa } : {}), ...(ctx.itens && p === ctx.partes[0] ? { itens: ctx.itens } : {}), ...(ctx.paga ? { paga: ctx.paga } : {}) };
         if (k === "cartao" && p.n > 1) {
           const cada = Math.floor(p.v / p.n), sobra = p.v - cada * p.n, g = novoId();
           for (let i = 0; i < p.n; i++) S.d.lancs.push({ ...base, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(ctx.data, i), parc: { n: i + 1, t: p.n, g } });
@@ -2595,6 +2729,9 @@ function atualizarFundo() {
     if (abrirFaturasMes.repintar && $("[data-fatmesc]")) abrirFaturasMes.repintar();
     if (abrirCompraDividida.repintar && $("[data-cdv]")) abrirCompraDividida.repintar();
     if (abrirRendimentos.repintar && $("[data-rendg]")) abrirRendimentos.repintar();
+    if (abrirAReceber.repintar && $("[data-arc]")) abrirAReceber.repintar();
+    if (abrirEmprestimos.repintar && $("[data-emp]")) abrirEmprestimos.repintar();
+    if (verDivida.repintar && $("[data-vd]")) verDivida.repintar();
     if (verConsiderado.repintar && $("[data-considc]")) verConsiderado.repintar();
     if (abrirInvestimentos.repintar && $("[data-invtela]")) abrirInvestimentos.repintar();
     if (verInvest.repintar && $(".inv-top")) verInvest.repintar();
@@ -2616,6 +2753,7 @@ function telaPerfil() {
       ${op("categorias", "tag", "Categorias", `${S.d.categorias.length} categorias`)}
       ${op("contas", "wallet", "Contas e benefícios", "Banco, carteira, VA, VR, vale combustível…")}
       ${op("invest", "piggy-bank", "Investimentos", S.d.invest.length ? `${S.d.invest.length} cadastrado${S.d.invest.length > 1 ? "s" : ""} · ${fmtR(totalInvestido())}` : "Poupança, CDB, Tesouro, metas…")}
+      ${op("emprest", "handshake", "Empréstimos e a receber", resumoEmprestimos())}
       ${op("fixos", "repeat", "Lançamentos recorrentes (fixos)", S.d.fixos.length ? `${S.d.fixos.length} todo mês` : "Aluguel, salário, internet…")}
       ${op("cartoes", "credit-card", "Cartões de crédito", S.d.cartoes.length ? S.d.cartoes.map((c) => c.nome).join(", ") : "Nenhum cadastrado")}
     </div></section>
@@ -2639,7 +2777,7 @@ function telaPerfil() {
     </div>`;
 }
 ligar.perfil = () => {
-  const acoes = { invest: abrirInvestimentos, tema: escolherTema, fixos: gerirFixos, categorias: gerirCategorias, contas: gerirContas, cartoes: gerirCartoes, backup: salvarBackup, lembrete: configurarLembreteBackup, restaurar: restaurarNoPerfil, csv: exportarCSV, senha: trocarSenha, codigo: gerarCodigo, sair: sairConfirmar };
+  const acoes = { emprest: abrirEmprestimos, invest: abrirInvestimentos, tema: escolherTema, fixos: gerirFixos, categorias: gerirCategorias, contas: gerirContas, cartoes: gerirCartoes, backup: salvarBackup, lembrete: configurarLembreteBackup, restaurar: restaurarNoPerfil, csv: exportarCSV, senha: trocarSenha, codigo: gerarCodigo, sair: sairConfirmar };
   document.querySelectorAll("[data-op]").forEach((b) => (b.onclick = () => acoes[b.dataset.op]()));
   const bi = $("[data-instalar]"); if (bi) bi.onclick = instalarApp;
   $("[data-atualizar]").onclick = procurarAtualizacao;
@@ -2670,7 +2808,7 @@ function abrirEditor(l, opc = {}) {
   }
   // ligação com um recorrente (editar um lançamento: "é o Salário de outubro")
   const ligAntes = editando ? l.fixo || "" : "";
-  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || "";
+  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || ""; E.paga = editando ? l.paga || "" : "";
   // itens: editando uma parcela, a lista fica na 1ª parcela (a que representa a compra)
   const repItens = editando && ehParcCartao(l) ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g).find((x) => x.itens) : null;
   E.itens = ((repItens || fonte || {}).itens || []).map((i) => ({ ...i }));
@@ -2838,7 +2976,8 @@ function abrirEditor(l, opc = {}) {
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
     const extra = (E.tipo === "despesa" ? `<button class="chip ${E.itens.length ? "cartao" : ""}" data-itens>${ic("list")}<span>${E.itens.length ? `${E.itens.length} ite${E.itens.length > 1 ? "ns" : "m"}` : "Itens"}</span></button>` : "") + (E.tipo === "despesa" || E.tipo === "receita"
-      ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "");
+      ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "")
+      + (E.tipo === "despesa" && !opc.fixo && !E.lig ? `<button class="chip ${E.paga ? "cartao" : ""}" data-paga>${ic("hand-coins")}<span>${E.paga ? `${esc(pessoa(E.paga).nome)} vai pagar` : "Outra pessoa paga?"}</span></button>` : "");
     const div = !editando && !E.repetir && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
     box.innerHTML = pagoCom + parc + fat + lig + extra + div + (E.cartao && limiteCartao(E.cartao) ? `<div class="lim-ed" data-limed></div>` : "");
     pintarLimite();
@@ -2848,7 +2987,7 @@ function abrirEditor(l, opc = {}) {
       const r = calc(), fx = opc.fixo || (E.lig ? fixoPorId(E.lig) : null), v = r.valor > 0 ? r.valor : fx ? fx.valor : 0;
       const p1 = { v, forma: E.cartao ? "cartao:" + E.cartao : "conta:" + E.conta, n: E.cartao ? E.parcelas || 1 : 1 };
       const outra = S.d.contas.find((c) => "conta:" + c.id !== p1.forma);
-      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0, tag: E.tag, pessoa: E.pessoa, itens: E.itens.length ? E.itens : null,
+      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0, tag: E.tag, pessoa: E.pessoa, paga: E.paga, itens: E.itens.length ? E.itens : null,
         partes: [p1, { v: 0, forma: outra ? "conta:" + outra.id : p1.forma, n: 1 }] };
       if (ctx.alvo) p1.v = 0; // com o valor da compra digitado, você distribui; a última parte recebe o que faltar
       trocarCamada(() => abrirDividir(ctx));
@@ -2857,6 +2996,8 @@ function abrirEditor(l, opc = {}) {
     if (bit) bit.onclick = () => { if (!E.cat) return aviso("Escolha uma categoria."); editarItens(E, (its, sm) => { E.itens = its; if (sm > 0) { E.expr = nf0.format(sm / 100).replace(/\./g, ""); pintarVisor(); } pintarChips(); }); };
     const btg = $("[data-tag]", box);
     if (btg) btg.onclick = async () => { const t = await escolherTag(E.tag); if (t !== undefined) { E.tag = t; pintarChips(); } };
+    const bpg = $("[data-paga]", box);
+    if (bpg) bpg.onclick = async () => { const p = await escolherPessoa(E.paga, "Quem vai te pagar esta compra?"); if (p !== undefined) { E.paga = p; pintarChips(); } };
     const bps = $("[data-pessoa]", box);
     if (bps) bps.onclick = async () => { const p = await escolherPessoa(E.pessoa); if (p !== undefined) { E.pessoa = p; pintarChips(); } };
     const bl = $("[data-lig]", box);
@@ -3045,6 +3186,7 @@ function abrirEditor(l, opc = {}) {
     if (base.cartao && E.fatMes) base.fatMes = E.fatMes;
     if (E.tipo === "despesa" || E.tipo === "receita") { if (E.tag) base.tag = E.tag; if (E.pessoa) base.pessoa = E.pessoa; }
     const itensB = E.tipo === "despesa" && E.itens.length ? E.itens.map((i) => ({ ...i })) : null;
+    if (E.tipo === "despesa" && E.paga) base.paga = E.paga;
 
     let msg = "Lançamento adicionado.";
     const parcelado = (E.cartao || E.tipo === "receita") && E.parcelas > 1;
@@ -3062,7 +3204,7 @@ function abrirEditor(l, opc = {}) {
       if (!base.fatMes) delete alvo.fatMes;
       // etiqueta e pessoa valem para a compra inteira (todas as parcelas)
       const grp = alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo];
-      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; }
+      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; if (base.paga) x.paga = base.paga; else { delete x.paga; delete x.recebido; } }
       if (itensB) grp.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)).itens = itensB;
       if (!alvo.cartao && alvo.tipo !== "receita") delete alvo.parc;
       msg = "Alterações salvas.";

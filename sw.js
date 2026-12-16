@@ -1,7 +1,7 @@
 // Guarda os arquivos do app no celular para funcionar sem internet.
 // Com internet, sempre busca a versão mais nova; sem internet (ou com rede lenta),
 // usa a cópia guardada.
-const VERSAO = "gf-v74";
+const VERSAO = "gf-v75";
 const ARQUIVOS = [
   "./",
   "index.html",
