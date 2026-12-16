@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.45";
+const VERSAO_APP = "3.46";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -389,16 +389,22 @@ function abrirRendimentos(inv, ym) {
   pintar();
 }
 const totalDiv = (g) => compras().filter((x) => x.div === g).reduce((t, x) => t + x.valor, 0);
+// Estorno (compra devolvida/cancelada): a despesa passa a valer o que sobrou. No cartão, o crédito entra na fatura
+// em que o estorno caiu (ou na da própria compra, se ainda não fechou). Fora do cartão, o dinheiro volta para a conta.
+const valorEf = (l) => l.valor - (l.estorno ? Math.min(l.valor, l.estorno.valor) : 0);
+const comEf = (l) => (l.estorno ? { ...l, valor: valorEf(l), valorOrig: l.valor } : l);
+const faturaCredito = (l) => { const a = faturaDoLanc(l), b = faturaDe(l.cartao, l.estorno.data); return a > b ? a : b; };
 function compras() {
   const grupos = {};
   for (const l of S.d.lancs) if (ehParcCartao(l)) (grupos[l.parc.g] ||= []).push(l);
   const out = [];
   for (const l of S.d.lancs) {
-    if (!ehParcCartao(l)) { out.push(l); continue; }
+    if (!ehParcCartao(l)) { out.push(comEf(l)); continue; }
     const gs = grupos[l.parc.g];
     if (gs.reduce((a, b) => (b.parc.n < a.parc.n ? b : a)) !== l) continue; // só a 1ª parcela (a da compra) representa o grupo
-    const outra = gs.find((x) => x !== l) || l;
-    out.push({ ...l, valor: gs.reduce((t, x) => t + x.valor, 0), compraParc: { t: l.parc.t, cada: outra.valor } });
+    const outra = gs.find((x) => x !== l) || l, est = gs.find((x) => x.estorno);
+    out.push({ ...l, valor: gs.reduce((t, x) => t + valorEf(x), 0), compraParc: { t: l.parc.t, cada: outra.valor },
+      ...(est ? { estorno: { data: est.estorno.data, valor: gs.reduce((t, x) => t + (x.estorno ? Math.min(x.valor, x.estorno.valor) : 0), 0) }, valorOrig: gs.reduce((t, x) => t + x.valor, 0) } : {}) });
   }
   return out;
 }
@@ -437,7 +443,7 @@ function saldoConta(id, ate) {
   for (const l of S.d.lancs) {
     if (l.data > h) continue;
     if (l.tipo === "receita" && l.conta === id) s += l.valor;
-    else if (l.tipo === "despesa" && !l.cartao && l.conta === id) s -= l.valor;
+    else if (l.tipo === "despesa" && !l.cartao && l.conta === id) s -= valorEf(l);
     else if (l.tipo === "fatura" && l.conta === id) s -= l.valor;
     else if (l.tipo === "transf") { if (l.conta === id) s -= l.valor; if (l.destino === id) s += l.valor; }
     else if (l.tipo === "aplic" && l.conta === id) s -= l.valor;
@@ -451,6 +457,7 @@ function infoFatura(cid, ym) {
   for (const l of S.d.lancs) {
     if (l.cartao !== cid) continue;
     if (l.tipo === "despesa" && faturaDoLanc(l) === ym) { total += l.valor; itens.push(l); }
+    if (l.tipo === "despesa" && l.estorno && faturaCredito(l) === ym) { const v = Math.min(l.valor, l.estorno.valor); total -= v; itens.push({ ...l, valor: v, credito: true, data: l.estorno.data }); }
     if (l.tipo === "fatura" && l.fatura === ym) { pago += l.valor; if (l.quita) quitas.push(l); }
   }
   // "Paguei a fatura inteira" cobre o valor da fatura NAQUELE momento (quitaAte), mesmo se o banco cobrou um pouco diferente.
@@ -1051,7 +1058,12 @@ function itemLanc(l, comData) {
     else if (l.parc) partes.push(`${l.parc.n}/${l.parc.t}`);
     if (l.fixo) partes.push(`${ic("repeat")}Fixo`);
   }
+  if (l.credito) { const o = S.d.lancs.find((x) => x.id === l.id); titulo = `Estorno · ${titulo}`; sinal = "+ "; partes.unshift(`compra de ${dataCurta(o ? o.data : l.data)}`); }
+  else if (l.estorno) partes.push(`<b class="est">${l.valor <= 0 ? "estornada" : `estorno de ${fmt(l.estorno.valor)}`} em ${dataCurta(l.estorno.data)}</b>`);
   sub = partes.join(" · ");
+  if (l.estorno && !l.credito && l.valor <= 0) return `<button class="item estornado" data-lanc="${l.id}">${bola(icone, cor)}
+    <span class="meio"><div><s>${esc(titulo)}</s></div>${sub ? `<small>${sub}</small>` : ""}</span>
+    <span class="val num"><s>${sinal}${fmt(l.valorOrig || 0)}</s></span></button>`;
   return `<button class="item" data-lanc="${l.id}">${bola(icone, cor)}
     <span class="meio"><div>${esc(titulo)}</div>${sub ? `<small>${sub}</small>` : ""}</span>
     <span class="val num">${sinal}${fmt(l.valor)}</span></button>`;
@@ -1437,7 +1449,7 @@ ${[...f.itens].sort((a, b) => a.data.localeCompare(b.data)).map((l) => `${l.data
     const contas = det === "benef" ? S.d.contas.filter(ehBenef) : det.startsWith("conta:") ? S.d.contas.filter((c) => c.id === det.slice(6)) : S.d.contas.filter((c) => !ehBenef(c));
     const ids = new Set(contas.map((c) => c.id)), ate = P.ate > hj ? hj : P.ate;
     L.push(`SALDOS — conta; saldo em ${diaAntes(P.de)}; saldo em ${ate}\n${contas.map((c) => `${c.nome}; ${R(saldoConta(c.id, diaAntes(P.de)))}; ${R(saldoConta(c.id, ate))}`).join("\n")}\n`);
-    const movs = S.d.lancs.filter((l) => l.data >= P.de && l.data <= ate && ((ids.has(l.conta) && (["receita", "resg", "fatura", "aplic"].includes(l.tipo) || (l.tipo === "despesa" && !l.cartao))) || (l.tipo === "transf" && ids.has(l.conta) !== ids.has(l.destino))));
+    const movs = S.d.lancs.map(comEf).filter((l) => l.valor > 0 && l.data >= P.de && l.data <= ate && ((ids.has(l.conta) && (["receita", "resg", "fatura", "aplic"].includes(l.tipo) || (l.tipo === "despesa" && !l.cartao))) || (l.tipo === "transf" && ids.has(l.conta) !== ids.has(l.destino))));
     const sinal = (l) => (l.tipo === "receita" || l.tipo === "resg" || (l.tipo === "transf" && ids.has(l.destino)) ? "+" : "−");
     const tipoN = { receita: "receita", resg: "resgate", fatura: "pagamento de fatura", aplic: "aplicação", despesa: "despesa", transf: "transferência" };
     L.push(`MOVIMENTOS NAS CONTAS — data; entrada(+)/saída(−); tipo; valor; conta; categoria${esconder ? "" : "; descrição"}\n${movs.sort((a, b) => a.data.localeCompare(b.data)).map((l) => `${l.data}; ${sinal(l)}; ${tipoN[l.tipo]}${l.tipo === "fatura" ? ` ${cartao(l.cartao).nome} ${l.fatura}` : ""}; ${R(l.valor)}; ${l.tipo === "transf" ? `${conta(l.conta)} → ${conta(l.destino)}` : conta(l.conta)}; ${l.cat ? cat(l.cat).nome : ""}${esconder ? "" : `; ${desc(l)}`}`).join("\n") || "(nenhum)"}\n`);
@@ -1816,7 +1828,8 @@ function esMov(de, ate, ids) {
   for (const l of S.d.lancs) {
     if (l.data < de || l.data > ate) continue;
     if ((l.tipo === "receita" || l.tipo === "resg") && ids.has(l.conta)) E += l.valor;
-    else if (((l.tipo === "despesa" && !l.cartao) || l.tipo === "fatura" || l.tipo === "aplic") && ids.has(l.conta)) Sx += l.valor;
+    else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) Sx += valorEf(l);
+    else if ((l.tipo === "fatura" || l.tipo === "aplic") && ids.has(l.conta)) Sx += l.valor;
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) Sx += l.valor; if (b && !a) E += l.valor; }
   }
   return { E, Sx };
@@ -1832,7 +1845,7 @@ function relES(P, det) {
     if (l.data < P.de || l.data > ate) continue;
     if (l.tipo === "receita" && ids.has(l.conta)) ent.rec.push(l);
     else if (l.tipo === "resg" && ids.has(l.conta)) ent.resg.push(l);
-    else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) sai.vista.push(l);
+    else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) { if (valorEf(l) > 0) sai.vista.push(comEf(l)); }
     else if (l.tipo === "fatura" && ids.has(l.conta)) sai.fat.push(l);
     else if (l.tipo === "aplic" && ids.has(l.conta)) sai.aplic.push(l);
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) sai.tr.push(l); if (b && !a) ent.tr.push(l); }
@@ -1946,7 +1959,7 @@ function relInv(P, det) {
 // "Vai somando" (f.varia === "soma"): sem valor nem dia. Cada lançamento ligado soma no mês.
 // Previsão = média real dos 2 meses completos antes do mês atual (só os meses desde o começo dele).
 const ehSoma = (f) => f && f.varia === "soma";
-const realFixoMes = (f, ym) => somaV(S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym));
+const realFixoMes = (f, ym) => S.d.lancs.filter((l) => l.fixo === f.id && (l.fixoMes || l.data.slice(0, 7)) === ym).reduce((t, l) => t + valorEf(l), 0);
 // Previsão do recorrente "vai somando" para o mês ym:
 //  - mês atual: média dos 2 meses anteriores (mês com compra ligada sempre conta, mesmo antes do "Começa em")
 //  - meses seguintes: média dos 2 últimos meses com compras lançadas, contando o mês atual
@@ -2425,6 +2438,29 @@ function abrirCompraDividida(g) {
   pintar();
 }
 
+// Estornar uma compra (devolução/cancelamento). Parcelada no cartão: estorna todas as parcelas.
+function abrirEstorno(id) {
+  const l = S.d.lancs.find((x) => x.id === id); if (!l) return;
+  const grupo = ehParcCartao(l) ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g) : [l];
+  const tot = grupo.reduce((t, x) => t + x.valor, 0), ja = grupo.some((x) => x.estorno), parc = grupo.length > 1;
+  const el = abrirCamada(`<h2>Estornar compra</h2><p class="dv-sub">${esc(l.nota || cat(l.cat).nome)} · ${dataCurta(grupo[0].data)} · ${fmtR(tot)}</p>
+    <form data-f>
+      ${parc ? `<p class="dv-nota">Compra parcelada: o estorno vale para as ${grupo.length} parcelas (${fmtR(tot)}).</p>` : `<label>Valor devolvido (R$)<input name="v" inputmode="decimal" value="${nf2.format(((l.estorno ? l.estorno.valor : l.valor)) / 100)}"></label>`}
+      <label>Data do estorno<input type="date" name="d" value="${l.estorno ? l.estorno.data : hoje()}" required></label>
+      <p class="dv-nota">${l.cartao ? "No cartão, o valor volta como crédito na fatura em que o estorno caiu. A compra deixa de contar nas despesas." : "O valor volta para a conta e a compra deixa de contar nas despesas."}</p>
+      <p class="erro" data-e></p>
+      <div class="botoes">${ja ? `<button type="button" class="btn leve" data-desf>Desfazer estorno</button>` : ""}<button class="btn preto">Estornar</button></div></form>`);
+  $("[data-f]", el).onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target, d = f.d.value, v = parc ? null : lerValor(f.v.value);
+    if (!parc && (!Number.isFinite(v) || v <= 0 || v > l.valor)) return ($("[data-e]", el).textContent = `Coloque um valor entre 0,01 e ${fmt(l.valor)}.`);
+    for (const x of grupo) x.estorno = { data: d, valor: parc ? x.valor : v };
+    await salvar(); fechar(); fechar(); aviso(parc || v === l.valor ? "Compra estornada." : `Estorno de ${fmtR(v)} registrado.`); atualizarFundo();
+  };
+  const df = $("[data-desf]", el);
+  if (df) df.onclick = async () => { for (const x of grupo) delete x.estorno; await salvar(); fechar(); fechar(); aviso("Estorno desfeito."); atualizarFundo(); };
+}
+
 // Redesenha o que estiver por baixo depois de uma alteração
 function atualizarFundo() {
   setTimeout(() => {
@@ -2521,7 +2557,7 @@ function abrirEditor(l, opc = {}) {
 
   const titulo = editando ? (ehParcCartao(l) ? `Editar parcela ${l.parc.n}/${l.parc.t}` : "Editar") : opc.fixo ? (opc.fixo.varia ? "Confirmar valor real" : "Confirmar fixo") : opc.modelo && !opc.voltaDiv ? "Lançar de novo" : "Adicionar";
   const direita = editando
-    ? `<button data-repetir aria-label="Lançar de novo">${ic("copy-plus")}</button><button data-del aria-label="Apagar">${ic("trash")}</button>`
+    ? `${l.tipo === "despesa" ? `<button data-estornar aria-label="Estornar">${ic("rotate-ccw")}</button>` : ""}<button data-repetir aria-label="Lançar de novo">${ic("copy-plus")}</button><button data-del aria-label="Apagar">${ic("trash")}</button>`
     : opc.fixo ? `<button data-pular style="font-size:15px">Pular mês</button>` : "";
   const el = abrirCamada(`<div class="add-cab"><div class="linha"><button data-x>Cancelar</button><b>${titulo}</b>
       <span class="add-acoes">${direita}</span></div>
@@ -2934,6 +2970,9 @@ function abrirEditor(l, opc = {}) {
     S.d.pulados.push(opc.fixo.id + "|" + opc.ym);
     await salvar(); fechar(); aviso("Pulado neste mês."); atualizarFundo();
   };
+
+  const est = $("[data-estornar]", el);
+  if (est) est.onclick = () => abrirEstorno(l.id);
 
   // Apagar
   const del = $("[data-del]", el);

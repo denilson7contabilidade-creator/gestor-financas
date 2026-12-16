@@ -1102,3 +1102,6 @@ button.box.rs-fx { display: block; width: 100%; text-align: left; font: inherit;
 /* v3.45 favoritos */
 .sug button.fav { background: #FFF1E8; border-color: #F5C4A8; color: #8A3A0C; }
 .sug button.fav svg.ic { color: #E8590C; }
+/* v3.46 estorno */
+.item.estornado .meio div, .item.estornado .val { color: #999; }
+.item small b.est { color: #1B8A4B; font-weight: 600; }
