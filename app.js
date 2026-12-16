@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.47";
+const VERSAO_APP = "3.48";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -423,6 +423,55 @@ function pedirTexto(titulo, rotulo, ph) {
     setTimeout(() => el.querySelector("input").focus(), 50);
     $("[data-f]", el).onsubmit = (e) => { e.preventDefault(); resp = e.target.t.value.trim() || null; fechar(); };
   });
+}
+// Itens da compra ([{ n: nome, v: centavos (0 = sem valor), cat?: categoria própria }]).
+// Item com categoria própria e valor conta nessa categoria; o resto da compra fica na categoria da compra.
+function partesCat(l) {
+  if (l.tipo !== "despesa" || !l.itens) return [[l.cat, l.valor]];
+  const fator = l.valorOrig ? l.valor / l.valorOrig : 1, out = {}; let resto = l.valor;
+  for (const i of l.itens) if (i.cat && i.cat !== l.cat && i.v > 0) { const v = Math.min(resto, Math.round(i.v * fator)); if (v > 0) { out[i.cat] = (out[i.cat] || 0) + v; resto -= v; } }
+  if (resto > 0 || !Object.keys(out).length) out[l.cat] = (out[l.cat] || 0) + resto;
+  return Object.entries(out);
+}
+const somaPorCat = (lista, o = {}) => { for (const l of lista) for (const [c, v] of partesCat(l)) o[c] = (o[c] || 0) + v; return o; };
+const resumoItens = (l) => { const ns = l.itens.map((i) => i.n); return ns.length <= 2 ? ns.join(" e ") : `${ns.slice(0, 2).join(", ")} e +${ns.length - 2} ite${ns.length - 2 > 1 ? "ns" : "m"}`; };
+const semAc = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+// Editor da lista de itens
+function editarItens(E, aoOk) {
+  let rows = (E.itens || []).map((i) => ({ ...i }));
+  if (!rows.length) rows.push({ n: "", v: 0 });
+  const el = abrirCamada(`<div data-its></div>`);
+  const historico = () => { const o = {}; for (const l of S.d.lancs) if (l.itens) for (const i of l.itens) { const k = semAc(i.n); if (!k) continue; const x = (o[k] ||= { n: i.n, c: 0, ult: "", v: 0, cat: i.cat }); x.c++; if (l.data >= x.ult) { x.ult = l.data; x.v = i.v || x.v; x.cat = i.cat; } } return Object.values(o).sort((a, b) => b.c - a.c || b.ult.localeCompare(a.ult)); };
+  const ultimaLista = () => [...S.d.lancs].filter((l) => l.itens && l.itens.length && l.tipo === "despesa").sort((a, b) => b.data.localeCompare(a.data) || b.id.localeCompare(a.id))
+    .find((l) => (E.nota && semAc(l.nota) === semAc(E.nota)) || l.cat === E.cat) || null;
+  const soma = () => rows.reduce((t, r) => t + (r.v > 0 ? r.v : 0), 0);
+  const pintar = () => {
+    const usados = new Set(rows.map((r) => semAc(r.n))), sug = historico().filter((x) => !usados.has(semAc(x.n))).slice(0, 8), ul = ultimaLista();
+    $("[data-its]", el).innerHTML = `<h2>Itens da compra</h2><p class="dv-sub">${esc(E.nota || cat(E.cat).nome)} · categoria da compra: ${esc(cat(E.cat).nome)}</p>
+      <div class="its">${rows.map((r, i) => `<div class="it-row"><input data-in="${i}" value="${esc(r.n)}" placeholder="Item (ex.: Fralda G)" maxlength="50">
+        <input data-iv="${i}" inputmode="decimal" value="${r.v > 0 ? nf2.format(r.v / 100) : ""}" placeholder="valor">
+        <button type="button" class="it-cat ${r.cat && r.cat !== E.cat ? "on" : ""}" data-ic="${i}">${r.cat && r.cat !== E.cat ? esc(cat(r.cat).nome) : "categoria"}</button>
+        <button type="button" class="it-del" data-idel="${i}" aria-label="Tirar">${ic("x")}</button></div>`).join("")}</div>
+      <button type="button" class="it-add" data-iadd>${ic("plus")}Adicionar item</button>
+      ${sug.length ? `<div class="sug it-sug">${sug.map((x, k) => `<button type="button" class="fav" data-isug="${k}">${ic("plus")}${esc(x.n)}</button>`).join("")}</div>` : ""}
+      ${ul && rows.every((r) => !r.n) ? `<button type="button" class="it-rep" data-irep>${ic("repeat")}Repetir a lista de ${dataCurta(ul.data)} (${ul.itens.length} itens)</button>` : ""}
+      <div class="dv-tot"><span>Soma dos itens com valor</span><b class="num" data-isoma>${fmtR(soma())}</b></div>
+      <p class="dv-nota">Valor é opcional. Se tiver, o total da compra vira a soma. Categoria é opcional: o item fica na categoria da compra, a não ser que você troque (ex.: fralda em "Filho" numa compra de Mercado).</p>
+      <div class="botoes"><button type="button" class="btn preto" data-iok>Pronto</button></div>`;
+    el.querySelectorAll("[data-in]").forEach((x) => (x.oninput = () => { rows[x.dataset.in].n = x.value; }));
+    el.querySelectorAll("[data-iv]").forEach((x) => (x.oninput = () => { rows[x.dataset.iv].v = lerValor(x.value) || 0; $("[data-isoma]", el).textContent = fmtR(soma()); }));
+    el.querySelectorAll("[data-idel]").forEach((x) => (x.onclick = () => { rows.splice(Number(x.dataset.idel), 1); if (!rows.length) rows.push({ n: "", v: 0 }); pintar(); }));
+    el.querySelectorAll("[data-ic]").forEach((x) => (x.onclick = async () => {
+      const r = rows[x.dataset.ic], cs = S.d.categorias.filter((c) => c.tipo === "despesa");
+      const v = await escolher("Categoria do item", [{ valor: "", rotulo: `Mesma da compra (${cat(E.cat).nome})`, icone: cat(E.cat).icone }, ...cs.filter((c) => c.id !== E.cat).map((c) => ({ valor: c.id, rotulo: c.nome, icone: c.icone }))], r.cat && r.cat !== E.cat ? r.cat : "");
+      if (v === null || v === undefined) return; if (v) r.cat = v; else delete r.cat; pintar();
+    }));
+    $("[data-iadd]", el).onclick = () => { rows.push({ n: "", v: 0 }); pintar(); setTimeout(() => { const ins = el.querySelectorAll("[data-in]"); ins[ins.length - 1].focus(); }, 30); };
+    el.querySelectorAll("[data-isug]").forEach((x) => (x.onclick = () => { const h = sug[Number(x.dataset.isug)], vaz = rows.findIndex((r) => !r.n.trim()); const novo = { n: h.n, v: 0, ...(h.cat ? { cat: h.cat } : {}) }; if (vaz >= 0) rows[vaz] = novo; else rows.push(novo); pintar(); }));
+    const rp = $("[data-irep]", el); if (rp) rp.onclick = () => { rows = ul.itens.map((i) => ({ n: i.n, v: i.v || 0, ...(i.cat ? { cat: i.cat } : {}) })); pintar(); };
+    $("[data-iok]", el).onclick = () => { const ok = rows.filter((r) => r.n.trim()).map((r) => ({ n: r.n.trim(), v: r.v > 0 ? r.v : 0, ...(r.cat && r.cat !== E.cat ? { cat: r.cat } : {}) })); fechar(); aoOk(ok, ok.reduce((t, r) => t + r.v, 0)); };
+  };
+  pintar();
 }
 const valorEf = (l) => l.valor - (l.estorno ? Math.min(l.valor, l.estorno.valor) : 0);
 const comEf = (l) => (l.estorno ? { ...l, valor: valorEf(l), valorOrig: l.valor } : l);
@@ -1090,6 +1139,9 @@ function itemLanc(l, comData) {
     if (l.compraParc) partes.push(`em ${l.compraParc.t}x de ${fmt(l.compraParc.cada)}`);
     else if (l.parc) partes.push(`${l.parc.n}/${l.parc.t}`);
     if (l.fixo) partes.push(`${ic("repeat")}Fixo`);
+    if (l.valorCompra) partes.push(`itens desta categoria · compra de ${fmt(l.valorCompra)}`);
+    if (l.itens && l.itens.length) partes.push(`${ic("list")}${esc(resumoItens(l))}`);
+    else if (l.partesDiv && l.partesDiv.some((x) => x.itens)) partes.push(`${ic("list")}${esc(resumoItens(l.partesDiv.find((x) => x.itens)))}`);
     if (l.pessoa) partes.push(`${ic("user-round")}${esc(pessoa(l.pessoa).nome)}`);
     if (l.tag) partes.push(`<span class="tag-l">#${esc(l.tag)}</span>`);
   }
@@ -1279,7 +1331,7 @@ function verCategoria(cid, ymIni) {
   $("[data-mesdet]", el).onclick = async () => { const m = await escolherMes(ym); if (m) { ym = m; pintar(); } };
   const pintar = () => {
     $("[data-mesdet]", el).innerHTML = `${nomeMes(ym)} ▾`;
-    const itens = juntarDivididas(compras().filter((l) => l.cat === cid && (l.tipo === "despesa" || l.tipo === "receita") && l.data.startsWith(ym)));
+    const itens = juntarDivididas(compras().filter((l) => (l.tipo === "despesa" || l.tipo === "receita") && l.data.startsWith(ym)).flatMap((l) => partesCat(l).filter(([c]) => c === cid).map(([c, v]) => (c === l.cat && v === l.valor ? l : { ...l, cat: c, valor: v, valorCompra: l.valor }))));
     const total = itens.reduce((t, l) => t + l.valor, 0);
     const [a, m] = ym.split("-").map(Number);
     const nDias = new Date(a, m, 0).getDate();
@@ -1369,7 +1421,7 @@ ${benefs.length ? `- Benefícios (VA/VR): ${R(benefs.reduce((t, c) => t + saldoC
   L.push(`MÊS A MÊS (mês; receitas; despesas; despesas fixas; receitas fixas; resultado)\n${linhaM.join("\n")}\n`);
   // categorias
   const reais = meses.filter((m) => m <= am), cats = {};
-  for (const l of compras()) if (l.tipo === "despesa" && reais.includes(l.data.slice(0, 7))) (cats[l.cat] ||= {})[l.data.slice(0, 7)] = ((cats[l.cat] || {})[l.data.slice(0, 7)] || 0) + l.valor;
+  for (const l of compras()) if (l.tipo === "despesa" && reais.includes(l.data.slice(0, 7))) for (const [c, v] of partesCat(l)) (cats[c] ||= {})[l.data.slice(0, 7)] = ((cats[c] || {})[l.data.slice(0, 7)] || 0) + v;
   const ult3 = reais.slice(-3), ant3 = reais.slice(-6, -3);
   const catLin = Object.entries(cats).map(([id, pm]) => { const tot = Object.values(pm).reduce((t, v) => t + v, 0); const a = ult3.reduce((t, m) => t + (pm[m] || 0), 0) / Math.max(1, ult3.length), b = ant3.reduce((t, m) => t + (pm[m] || 0), 0) / Math.max(1, ant3.length);
     const tend = !ant3.length || !b ? "sem comparação" : Math.abs(a - b) / b < 0.05 ? "estável" : `${a > b ? "subindo" : "caindo"} ${Math.round((Math.abs(a - b) / b) * 100)}%`;
@@ -1427,7 +1479,7 @@ function gerarTextoIAFiltro({ per, rel, det, esconder }) {
   const nInv = {}; S.d.invest.forEach((i, k) => (nInv[i.id] = esconder ? `${i.tipo || "Investimento"} ${k + 1}` : i.nome));
   const conta = (id) => (S.d.contas.find((c) => c.id === id) || {}).nome || "conta";
   const forma = (l) => (temCartao(l.cartao) ? `cartão ${cartao(l.cartao).nome}` : l.conta ? conta(l.conta) : "");
-  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.compraParc ? `; compra em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total)` : l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.div ? `; parte de uma compra de ${R(totalDiv(l.div))} paga em mais de uma forma` : ""}${l.tag ? `; evento #${l.tag}` : ""}${l.pessoa ? `; para ${pessoa(l.pessoa).nome}` : ""}${l.estorno ? `; estornada (${R(l.estorno.valor)})` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
+  const linhaL = (l) => `${l.data}; ${cat(l.cat).nome}; ${R(l.valor)}; ${forma(l)}${l.compraParc ? `; compra em ${l.compraParc.t}x de ${R(l.compraParc.cada)} (valor total)` : l.parc ? `; parcela ${l.parc.n}/${l.parc.t}` : ""}${l.div ? `; parte de uma compra de ${R(totalDiv(l.div))} paga em mais de uma forma` : ""}${l.itens ? `; itens: ${l.itens.map((i) => i.n + (i.v ? " " + R(i.v) : "") + (i.cat ? " [" + cat(i.cat).nome + "]" : "")).join(", ")}` : ""}${l.tag ? `; evento #${l.tag}` : ""}${l.pessoa ? `; para ${pessoa(l.pessoa).nome}` : ""}${l.estorno ? `; estornada (${R(l.estorno.valor)})` : ""}${l.fixo ? "; fixo" : ""}${esconder ? "" : `; ${desc(l)}`}`;
   const filtro = rotuloDetalhe(rel, det);
   L.push(`Você é um consultor financeiro pessoal. Abaixo está UM RECORTE dos dados do meu app de finanças (Gestor de Finanças), gerado em ${dataCurta(hj)}/${hj.slice(0, 4)}.
 Analise SOMENTE estes dados.
@@ -1463,7 +1515,7 @@ ${[...f.itens].sort((a, b) => a.data.localeCompare(b.data)).map((l) => `${l.data
     }
   } else if (rel === "gastos") {
     const g = dadosGastos(P, det);
-    const por = {}; for (const x of [...g.itens, ...g.fixos]) por[cat(x.cat).nome] = (por[cat(x.cat).nome] || 0) + x.valor;
+    const por = {}; for (const [c, v] of Object.entries(somaPorCat([...g.itens, ...g.fixos]))) por[cat(c).nome] = (por[cat(c).nome] || 0) + v;
     L.push(`TOTAIS: gasto ${R(g.total)}; pago ${R(g.pago)} (inclui compras no cartão; ${R(g.cart)} delas vão para faturas seguintes); a pagar ${R(g.aPagar)}\nPOR CATEGORIA\n${Object.entries(por).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${R(v)}`).join("\n")}\n`);
     if (variosMeses(P)) L.push(`MÊS A MÊS (mês; gasto)\n${P.meses.map((m) => `${m}; ${R(dadosGastos(perDoMes(P, m), det).total)}`).join("\n")}\n`);
     L.push(lista("LANÇAMENTOS", g.itens));
@@ -1500,7 +1552,7 @@ ${[...f.itens].sort((a, b) => a.data.localeCompare(b.data)).map((l) => `${l.data
     L.push(`TOTAIS DO PERÍODO: entrou ${R(r.total)}; saiu ${R(g.total)}; sobrou ${R(r.total - g.total)}`);
     if (!P.int) { const df = P.meses.reduce((t, m) => t + totFixos(m, "despesa"), 0), rf = P.meses.reduce((t, m) => t + totFixos(m, "receita"), 0); L.push(`FIXOS: receitas fixas ${R(rf)}; despesas fixas ${R(df)}; livre ${R(rf - df)}; despesas variáveis ${R(somaV(g.itens.filter((x) => !ehDeFixo(x))))} (recorrente parcelado conta inteiro nos fixos do mês da compra)`); }
     if (variosMeses(P)) L.push(`MÊS A MÊS (mês; entrou; saiu; sobrou)\n${P.meses.map((m) => { const pm = perDoMes(P, m), a = dadosReceitas(pm, "").total, b = dadosGastos(pm, "").total; return `${m}; ${R(a)}; ${R(b)}; ${R(a - b)}`; }).join("\n")}`);
-    const por = {}; for (const x of [...g.itens, ...g.fixos]) por[cat(x.cat).nome] = (por[cat(x.cat).nome] || 0) + x.valor;
+    const por = {}; for (const [c, v] of Object.entries(somaPorCat([...g.itens, ...g.fixos]))) por[cat(c).nome] = (por[cat(c).nome] || 0) + v;
     L.push(`\nGASTOS POR CATEGORIA\n${Object.entries(por).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}: ${R(v)}`).join("\n")}\n`);
     L.push(lista("DESPESAS LANÇADAS", g.itens));
     L.push(lista("RECEITAS LANÇADAS", r.itens));
@@ -1569,7 +1621,7 @@ function abrirEnviarIA() {
 /* ----- Relatórios com 3 filtros: Período · Relatório · Detalhe ----- */
 function gastosPorCat(ym, tipo = "despesa") {
   const o = {};
-  for (const l of compras()) if (l.tipo === tipo && l.data.startsWith(ym)) o[l.cat] = (o[l.cat] || 0) + l.valor;
+  somaPorCat(compras().filter((l) => l.tipo === tipo && l.data.startsWith(ym)), o);
   return Object.entries(o).sort((a, b) => b[1] - a[1]).map(([id, v]) => ({ id, v }));
 }
 const kpi = (rot, v, sub, cls = "") => `<div class="kp"><small>${rot}</small><b class="num">${v}</b>${sub ? `<em class="${cls}">${sub}</em>` : ""}</div>`;
@@ -1697,13 +1749,25 @@ function passaGasto(x, det) {
 function dadosGastos(P, det) {
   const hj = hoje(), sit = criarSituacao(hj);
   const passa = (x) => passaGasto(x, det);
-  const itens = compras().filter((l) => l.tipo === "despesa" && naFaixa(l, P) && passa(l));
+  const itens = det.startsWith("cat:")
+    ? compras().filter((l) => l.tipo === "despesa" && naFaixa(l, P)).flatMap((l) => partesCat(l).filter(([c]) => c === det.slice(4)).map(([c, v]) => (c === l.cat && v === l.valor ? l : { ...l, cat: c, valor: v, valorCompra: l.valor })))
+    : compras().filter((l) => l.tipo === "despesa" && naFaixa(l, P) && passa(l));
   const fixos = P.int ? [] : P.meses.flatMap((ym) => [...fixosPendentes(ym), ...somaPendentes(ym)].filter((f) => f.tipo === "despesa" && passa(f)).map((f) => ({ ...f, ym, data: dataFixo(f, ym) })));
   let pago = 0, aPagar = 0, cart = 0;
   // cart = parte das pagas que vai para fatura seguinte (informação)
   for (const l of itens) { const s = sit(l); if (s === "falta") aPagar += l.valor; else { pago += l.valor; if (s === "cartao") cart += l.valor; } }
   for (const f of fixos) aPagar += f.valor; // fixo não confirmado: a pagar (a parte "fatura seguinte" é só do que já foi lançado)
   return { itens, fixos, total: pago + aPagar, pago, aPagar, cart };
+}
+// "Itens que mais compro": quantas vezes, preço médio e se o último saiu mais caro
+function blocoItens(lista) {
+  const o = {};
+  for (const l of lista) if (l.itens) for (const i of l.itens) { const k = semAc(i.n); const x = (o[k] ||= { n: i.n, c: 0, vs: [], ult: null, ud: "" }); x.c++; if (i.v > 0) { x.vs.push(i.v); if (l.data >= x.ud) { x.ud = l.data; x.ult = i.v; } } }
+  const ord = Object.values(o).sort((a, b) => b.c - a.c || b.vs.length - a.vs.length).slice(0, 12);
+  if (!ord.length) return "";
+  return `<div class="box"><h3>Itens que mais compro<span>${Object.keys(o).length} itens</span></h3>${ord.map((x) => { const md = x.vs.length ? Math.round(x.vs.reduce((t, v) => t + v, 0) / x.vs.length) : 0;
+    const sobe = x.vs.length > 1 && x.ult > md * 1.03, desce = x.vs.length > 1 && x.ult < md * 0.97;
+    return `<div class="rl"><span>${esc(x.n)}<small>${x.c}x${md ? ` · média ${fmt(md)}` : ""}${x.ult && x.vs.length > 1 ? ` · último <b class="${sobe ? "neg" : desce ? "pos" : ""}">${fmt(x.ult)}${sobe ? " ↑" : desce ? " ↓" : ""}</b>` : ""}</small></span><b class="num">${md ? fmt(x.vs.reduce((t, v) => t + v, 0)) : ""}</b></div>`; }).join("")}</div>`;
 }
 function relGastos(P, det) {
   const g = dadosGastos(P, det), ga = P.ant ? dadosGastos(infoPer(P.ant), det) : null;
@@ -1717,17 +1781,17 @@ function relGastos(P, det) {
     ${kpi("A pagar", fmt(g.aPagar), "", "amarelo")}</div>`;
   let corpo = linhas.length ? blocoMesAMes(linhas, cols) : "";
   if (det.startsWith("tag:") || det.startsWith("pes:")) {
-    const por = {}; for (const l of g.itens) por[l.cat] = (por[l.cat] || 0) + l.valor;
+    const por = somaPorCat(g.itens);
     const ord = Object.entries(por).sort((a, b) => b[1] - a[1]), max = ord.length ? ord[0][1] : 1;
     corpo += `<div class="box"><h3>Por categoria</h3>${ord.map(([id, v]) => { const c = cat(id); return linhaBarra(`data-det="cat:${id}"`, c.icone, c.cor, c.nome, v, max, `<span>${pct(v, g.total)}% do total</span>`); }).join("") || `<p class="vazio">Nada no período.</p>`}</div>`;
     const todos = [...g.itens].sort((a, b) => b.data.localeCompare(a.data));
-    corpo += `<div class="box sem-pad"><h3 class="h3pad">Lançamentos<span>${todos.length}</span></h3><div class="lista-rel">${todos.map((l) => itemLanc(l, true)).join("")}</div></div>`;
+    corpo += `<div class="box sem-pad"><h3 class="h3pad">Lançamentos<span>${todos.length}</span></h3><div class="lista-rel">${todos.map((l) => itemLanc(l, true)).join("")}</div></div>` + blocoItens(g.itens);
   } else if (det.startsWith("cat:")) {
     const todos = [...g.itens].sort((a, b) => b.data.localeCompare(a.data));
     corpo += `<div class="box sem-pad"><h3 class="h3pad">Lançamentos<span>${todos.length}</span></h3><div class="lista-rel">${todos.map((l) => itemLanc(l, true)).join("") || `<p class="vazio">Nenhum gasto nessa categoria.</p>`}</div></div>`;
   } else {
-    const por = {}; for (const l of g.itens) por[l.cat] = (por[l.cat] || 0) + l.valor;
-    const porA = {}; if (ga) for (const l of ga.itens) porA[l.cat] = (porA[l.cat] || 0) + l.valor;
+    const por = somaPorCat(g.itens);
+    const porA = ga ? somaPorCat(ga.itens) : {};
     const ord = Object.entries(por).sort((a, b) => b[1] - a[1]), tot = ord.reduce((t, x) => t + x[1], 0), max = ord.length ? ord[0][1] : 1;
     corpo += `<div class="box"><h3>Por categoria${ga && !variosMeses(P) ? `<span>vs ${P.antRot}</span>` : ga ? `<span>vs ${P.antRot}</span>` : ""}</h3>${ord.map(([id, v]) => { const c = cat(id);
       return linhaBarra(`data-det="cat:${id}"`, c.icone, c.cor, c.nome, v, max, `<span>${pct(v, tot)}% do total</span>${ga ? variacao(v, porA[id]) : ""}`); }).join("") || `<p class="vazio">Nenhum gasto no período.</p>`}</div>`;
@@ -1739,7 +1803,7 @@ function relGastos(P, det) {
       relGastos.ben = ben;
       const comP = g.itens.filter((l) => l.pessoa);
       if (comP.length) {
-        const pp = {}; for (const l of comP) { const o = (pp[l.pessoa] ||= { v: 0, cats: {} }); o.v += l.valor; o.cats[l.cat] = (o.cats[l.cat] || 0) + l.valor; }
+        const pp = {}; for (const l of comP) { const o = (pp[l.pessoa] ||= { v: 0, cats: {} }); o.v += l.valor; somaPorCat([l], o.cats); }
         const ordP = Object.entries(pp).sort((a, b) => b[1].v - a[1].v), mxP = ordP[0][1].v;
         corpo += `<div class="box"><h3>Para quem<span>${fmt(somaV(comP))} de ${fmt(g.total)}</span></h3>${ordP.map(([id, o]) => linhaBarra(`data-det="pes:${id}"`, "user-round", "", pessoa(id).nome, o.v, mxP,
           `<span>${Object.entries(o.cats).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, v]) => `${esc(cat(c).nome)} ${fmt(v)}`).join(" · ")}</span>`)).join("")}</div>`;
@@ -1751,6 +1815,7 @@ function relGastos(P, det) {
         corpo += `<div class="box"><h3>Eventos (etiquetas)</h3>${ordT.map(([t, v]) => linhaBarra(`data-det="tag:${esc(t)}"`, "tag", "", "#" + t, v, mxT, "")).join("")}</div>`;
       }
     }
+    corpo += blocoItens(g.itens);
     if (g.fixos.length) corpo += `<div class="box"><h3>Fixos ainda não confirmados<span>${fmt(somaV(g.fixos))}</span></h3>${g.fixos.map((f) => { const c = cat(f.cat);
       return `<div class="rl"><span>${esc(f.nota || c.nome)}<small>${f.ehSomaPend ? `vai somando · previsão ${fmt(f.media)}, já foi ${fmt(f.real)}` : `${f.varia ? "média · " : ""}dia ${dataCurta(f.data)}`}</small></span><b class="num">${fmt(f.valor)}</b></div>`; }).join("")}</div>`;
   }
@@ -1850,7 +1915,7 @@ function relResumo(P) {
   }
   if (linhas.length) corpo += blocoMesAMes(linhas, cols);
   // onde mais gastou
-  const pc = (g) => { const o = {}; for (const x of [...g.itens, ...g.fixos]) o[x.cat] = (o[x.cat] || 0) + x.valor; return o; };
+  const pc = (g) => somaPorCat([...g.itens, ...g.fixos]);
   const por = pc(t.g), porA = ta ? pc(ta.g) : {}, ord = Object.entries(por).sort((a, b) => b[1] - a[1]).slice(0, 5);
   if (ord.length) corpo += `<div class="box"><h3>Onde mais gastou${ta ? `<span>vs ${P.antRot}</span>` : ""}</h3>${ord.map(([id, v]) => { const c = cat(id);
     return linhaBarra(`data-irpara="gastos|cat:${id}"`, c.icone, c.cor, c.nome, v, ord[0][1], `<span>${pct(v, t.des)}% das despesas</span>${ta ? variacao(v, porA[id]) : ""}`); }).join("")}</div>`;
@@ -1966,7 +2031,7 @@ function relCartoes(P, det) {
   corpo += `<div class="box sem-pad lista-compras"><h3 class="h3pad">Compras ${P.mes ? "da fatura" : "das faturas"}${cs.length === 1 && P.mes ? `<span>fecha dia ${cs[0].fechamento}</span>` : ""}</h3>
     ${html || `<p class="vazio">Nenhuma compra.</p>`}${ord.length > MOSTRA ? `<button class="ver-mais" data-vermais>ver as ${ord.length} compras ›</button>` : ""}</div>`;
   // por categoria
-  const por = {}; for (const l of itens) por[l.cat] = (por[l.cat] || 0) + l.valor;
+  const por = somaPorCat(itens);
   const po = Object.entries(por).sort((a, b) => b[1] - a[1]);
   if (po.length) corpo += `<div class="box"><h3>Por categoria</h3>${po.slice(0, 6).map(([id, v]) => { const c = cat(id); return linhaBarra(`data-listacart="${id}"`, c.icone, c.cor, c.nome, v, po[0][1]); }).join("")}</div>`;
   relCartoes.itens = itens;
@@ -2451,14 +2516,14 @@ function abrirDividir(ctx) {
     el.querySelectorAll("[data-n]").forEach((sel) => (sel.onchange = () => { ctx.partes[sel.dataset.n].n = Number(sel.value); }));
     el.querySelectorAll("[data-tira]").forEach((b) => (b.onclick = () => { ctx.partes.splice(Number(b.dataset.tira), 1); pintar(); }));
     $("[data-mais]", el).onclick = () => { const usadas = new Set(ctx.partes.map((p) => p.forma)); const o = formas.find((x) => !usadas.has(x.v)) || formas[0]; ctx.partes.push({ v: 0, forma: o.v, n: 1 }); pintar(); };
-    $("[data-volta]", el).onclick = () => trocarCamada(() => abrirEditor(null, ctx.confirma ? { fixo: f, ym: ctx.ym } : { voltaDiv: true, lig: f ? f.id : "", modelo: { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, valor: ctx.alvo || 0, data: ctx.data, tag: ctx.tag, pessoa: ctx.pessoa } }));
+    $("[data-volta]", el).onclick = () => trocarCamada(() => abrirEditor(null, ctx.confirma ? { fixo: f, ym: ctx.ym } : { voltaDiv: true, lig: f ? f.id : "", modelo: { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, valor: ctx.alvo || 0, data: ctx.data, tag: ctx.tag, pessoa: ctx.pessoa, itens: ctx.itens } }));
     $("[data-conf]", el).onclick = async () => {
       if (ctx.partes.some((p) => !(p.v > 0))) return ($("[data-e]", el).textContent = "Coloque o valor de cada parte (ou tire a parte vazia).");
       if (ctx.alvo && total() !== ctx.alvo) return ($("[data-e]", el).textContent = `As partes somam ${fmtR(total())}, mas a compra é de ${fmtR(ctx.alvo)}.`);
       const dv = ctx.partes.length > 1 ? novoId() : null;
       for (const p of ctx.partes) {
         const [k, id] = p.forma.split(":");
-        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}), ...(ctx.tag ? { tag: ctx.tag } : {}), ...(ctx.pessoa ? { pessoa: ctx.pessoa } : {}) };
+        const base = { tipo: ctx.tipo, cat: ctx.cat, nota: ctx.nota, conta: k === "conta" ? id : null, cartao: k === "cartao" ? id : null, ...(f ? { fixo: f.id, fixoMes: ctx.ym } : {}), ...(dv ? { div: dv } : {}), ...(ctx.tag ? { tag: ctx.tag } : {}), ...(ctx.pessoa ? { pessoa: ctx.pessoa } : {}), ...(ctx.itens && p === ctx.partes[0] ? { itens: ctx.itens } : {}) };
         if (k === "cartao" && p.n > 1) {
           const cada = Math.floor(p.v / p.n), sobra = p.v - cada * p.n, g = novoId();
           for (let i = 0; i < p.n; i++) S.d.lancs.push({ ...base, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(ctx.data, i), parc: { n: i + 1, t: p.n, g } });
@@ -2606,6 +2671,9 @@ function abrirEditor(l, opc = {}) {
   // ligação com um recorrente (editar um lançamento: "é o Salário de outubro")
   const ligAntes = editando ? l.fixo || "" : "";
   E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || "";
+  // itens: editando uma parcela, a lista fica na 1ª parcela (a que representa a compra)
+  const repItens = editando && ehParcCartao(l) ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g).find((x) => x.itens) : null;
+  E.itens = ((repItens || fonte || {}).itens || []).map((i) => ({ ...i }));
   E.lig = ligAntes || (opc.voltaDiv && opc.lig) || "";
   if (E.conta && !S.d.contas.some((c) => c.id === E.conta)) E.conta = S.d.contas[0]?.id;
   if (E.cartao && !S.d.cartoes.some((c) => c.id === E.cartao)) E.cartao = null;
@@ -2769,8 +2837,8 @@ function abrirEditor(l, opc = {}) {
     const podeLig = (editando ? !l.parc : !opc.fixo && !E.repetir) && (E.tipo === "despesa" || E.tipo === "receita") && S.d.fixos.some((f) => f.tipo === E.tipo);
     const fxL = E.lig ? fixoPorId(E.lig) : null;
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
-    const extra = E.tipo === "despesa" || E.tipo === "receita"
-      ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "";
+    const extra = (E.tipo === "despesa" ? `<button class="chip ${E.itens.length ? "cartao" : ""}" data-itens>${ic("list")}<span>${E.itens.length ? `${E.itens.length} ite${E.itens.length > 1 ? "ns" : "m"}` : "Itens"}</span></button>` : "") + (E.tipo === "despesa" || E.tipo === "receita"
+      ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "");
     const div = !editando && !E.repetir && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
     box.innerHTML = pagoCom + parc + fat + lig + extra + div + (E.cartao && limiteCartao(E.cartao) ? `<div class="lim-ed" data-limed></div>` : "");
     pintarLimite();
@@ -2780,11 +2848,13 @@ function abrirEditor(l, opc = {}) {
       const r = calc(), fx = opc.fixo || (E.lig ? fixoPorId(E.lig) : null), v = r.valor > 0 ? r.valor : fx ? fx.valor : 0;
       const p1 = { v, forma: E.cartao ? "cartao:" + E.cartao : "conta:" + E.conta, n: E.cartao ? E.parcelas || 1 : 1 };
       const outra = S.d.contas.find((c) => "conta:" + c.id !== p1.forma);
-      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0, tag: E.tag, pessoa: E.pessoa,
+      const ctx = { fixo: fx, confirma: !!opc.fixo, ym: opc.fixo ? opc.ym : E.data.slice(0, 7), tipo: E.tipo, cat: E.cat, nota: (E.nota || "").trim(), data: E.data, alvo: r.valor > 0 ? r.valor : 0, tag: E.tag, pessoa: E.pessoa, itens: E.itens.length ? E.itens : null,
         partes: [p1, { v: 0, forma: outra ? "conta:" + outra.id : p1.forma, n: 1 }] };
       if (ctx.alvo) p1.v = 0; // com o valor da compra digitado, você distribui; a última parte recebe o que faltar
       trocarCamada(() => abrirDividir(ctx));
     };
+    const bit = $("[data-itens]", box);
+    if (bit) bit.onclick = () => { if (!E.cat) return aviso("Escolha uma categoria."); editarItens(E, (its, sm) => { E.itens = its; if (sm > 0) { E.expr = nf0.format(sm / 100).replace(/\./g, ""); pintarVisor(); } pintarChips(); }); };
     const btg = $("[data-tag]", box);
     if (btg) btg.onclick = async () => { const t = await escolherTag(E.tag); if (t !== undefined) { E.tag = t; pintarChips(); } };
     const bps = $("[data-pessoa]", box);
@@ -2974,6 +3044,7 @@ function abrirEditor(l, opc = {}) {
     else Object.assign(base, { cat: E.cat, conta: E.cartao ? null : E.conta, cartao: E.cartao || null });
     if (base.cartao && E.fatMes) base.fatMes = E.fatMes;
     if (E.tipo === "despesa" || E.tipo === "receita") { if (E.tag) base.tag = E.tag; if (E.pessoa) base.pessoa = E.pessoa; }
+    const itensB = E.tipo === "despesa" && E.itens.length ? E.itens.map((i) => ({ ...i })) : null;
 
     let msg = "Lançamento adicionado.";
     const parcelado = (E.cartao || E.tipo === "receita") && E.parcelas > 1;
@@ -2983,14 +3054,16 @@ function abrirEditor(l, opc = {}) {
       const ligF = E.lig && (fixoPorId(E.lig) || {}).tipo === E.tipo ? E.lig : "";
       const lig = ligF ? { fixo: ligF, fixoMes: ligF === l.fixo && l.fixoMes ? l.fixoMes : E.data.slice(0, 7) } : {};
       S.d.lancs = S.d.lancs.filter((x) => x.id !== l.id);
-      for (let i = 0; i < n; i++) S.d.lancs.push({ ...base, ...lig, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(E.data, i), parc: { n: i + 1, t: n, g }, ...(base.fatMes ? { fatMes: somaMes(base.fatMes, i) } : {}) });
+      for (let i = 0; i < n; i++) S.d.lancs.push({ ...base, ...lig, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(E.data, i), parc: { n: i + 1, t: n, g }, ...(base.fatMes ? { fatMes: somaMes(base.fatMes, i) } : {}), ...(i === 0 && itensB ? { itens: itensB } : {}) });
       msg = E.tipo === "receita" ? `Alterado para receber em ${n}x de ${fmtR(cada)}.` : `Alterado para o cartão em ${n}x de ${fmtR(cada)}.`;
     } else if (editando) {
       const alvo = S.d.lancs.find((x) => x.id === l.id);
       Object.assign(alvo, base);
       if (!base.fatMes) delete alvo.fatMes;
       // etiqueta e pessoa valem para a compra inteira (todas as parcelas)
-      for (const x of alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo]) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; }
+      const grp = alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo];
+      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; }
+      if (itensB) grp.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)).itens = itensB;
       if (!alvo.cartao && alvo.tipo !== "receita") delete alvo.parc;
       msg = "Alterações salvas.";
       if (E.lig && (fixoPorId(E.lig) || {}).tipo !== alvo.tipo) E.lig = ""; // mudou de despesa para receita (ou o contrário)
@@ -3008,10 +3081,10 @@ function abrirEditor(l, opc = {}) {
       const n = E.parcelas, cada = Math.floor(r.valor / n), sobra = r.valor - cada * n, g = novoId();
       // confirmando um recorrente: todas as parcelas ficam ligadas a ele no mês da compra (o fixo daquele mês = a compra inteira)
       const lig = opc.fixo ? { fixo: opc.fixo.id, fixoMes: opc.ym } : E.lig && (fixoPorId(E.lig) || {}).tipo === E.tipo ? { fixo: E.lig, fixoMes: E.data.slice(0, 7) } : {};
-      for (let i = 0; i < n; i++) S.d.lancs.push({ ...base, ...lig, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(E.data, i), parc: { n: i + 1, t: n, g }, ...(base.fatMes ? { fatMes: somaMes(base.fatMes, i) } : {}) });
+      for (let i = 0; i < n; i++) S.d.lancs.push({ ...base, ...lig, id: novoId() + i, valor: cada + (i === 0 ? sobra : 0), data: somaMesData(E.data, i), parc: { n: i + 1, t: n, g }, ...(base.fatMes ? { fatMes: somaMes(base.fatMes, i) } : {}), ...(i === 0 && itensB ? { itens: itensB } : {}) });
       msg = opc.fixo ? `Confirmado em ${n}x de ${fmtR(cada)} no cartão. Nos fixos de ${nomeMes(opc.ym)} conta a compra inteira.` : E.tipo === "receita" ? `Receita lançada em ${n}x de ${fmtR(cada)}, uma por mês.` : `Lançado no cartão em ${n}x. Não saiu do saldo.`;
     } else {
-      const novo = { ...base, id: novoId() };
+      const novo = { ...base, id: novoId(), ...(itensB ? { itens: itensB } : {}) };
       if (opc.fixo) { novo.fixo = opc.fixo.id; novo.fixoMes = opc.ym; msg = "Confirmado."; }
       else if (E.lig && (fixoPorId(E.lig) || {}).tipo === base.tipo) { const fx = fixoPorId(E.lig); novo.fixo = fx.id; novo.fixoMes = E.data.slice(0, 7); msg = ehSoma(fx) ? `Somado em ${fx.nota || cat(fx.cat).nome}: ${nomeMes(novo.fixoMes)} vai em ${fmtR(realFixoMes(fx, novo.fixoMes) + base.valor)}.` : `Lançado em ${fx.nota || cat(fx.cat).nome} de ${nomeMes(novo.fixoMes)}.`; }
       else if (E.repetir) {
@@ -4045,7 +4118,7 @@ function abrirBusca() {
     const t = sem(q.value.trim());
     if (t.length < 2) { res.innerHTML = `<p class="vazio">${ic("search")}Digite pelo menos 2 letras.</p>`; return; }
     const achados = juntarDivididas(compras().filter((l) => {
-      const txt = [l.nota, l.tag && "#" + l.tag, l.pessoa && pessoa(l.pessoa).nome, l.cat && cat(l.cat).nome, l.cartao && cartao(l.cartao).nome, l.conta && conta(l.conta).nome, fmt(l.valor), l.tipo === "fatura" ? "fatura" : "", l.tipo === "transf" ? "transferencia" : "", l.inv && invest(l.inv).nome, ehInvest(l.tipo) ? "investimento " + MOVS[l.tipo] : ""].map(sem).join(" ");
+      const txt = [l.nota, l.itens && l.itens.map((i) => i.n).join(" "), l.tag && "#" + l.tag, l.pessoa && pessoa(l.pessoa).nome, l.cat && cat(l.cat).nome, l.cartao && cartao(l.cartao).nome, l.conta && conta(l.conta).nome, fmt(l.valor), l.tipo === "fatura" ? "fatura" : "", l.tipo === "transf" ? "transferencia" : "", l.inv && invest(l.inv).nome, ehInvest(l.tipo) ? "investimento " + MOVS[l.tipo] : ""].map(sem).join(" ");
       return txt.includes(t);
     })).sort((a, b) => b.data.localeCompare(a.data));
     if (!achados.length) { res.innerHTML = `<p class="vazio">${ic("search")}Nada encontrado.</p>`; return; }

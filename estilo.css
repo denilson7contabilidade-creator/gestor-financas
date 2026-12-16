@@ -1107,3 +1107,15 @@ button.box.rs-fx { display: block; width: 100%; text-align: left; font: inherit;
 .item small b.est { color: #1B8A4B; font-weight: 600; }
 /* v3.47 etiqueta e para quem */
 .item small .tag-l { color: #8A3A0C; background: #FFF1E8; border-radius: 6px; padding: 0 5px; }
+/* v3.48 itens da compra */
+.its { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 8px; }
+.it-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px 88px 26px; gap: 6px; align-items: center; }
+.it-row input { margin: 0; padding: 9px 10px; font-size: 14.5px; }
+.it-row input[data-iv] { text-align: right; }
+.it-cat { border: 1px dashed #ccc; background: #fff; border-radius: 10px; padding: 7px 8px; font-size: 12px; color: #888; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.it-cat.on { border-style: solid; border-color: #F5C4A8; background: #FFF1E8; color: #8A3A0C; }
+.it-del { border: 0; background: none; color: #aaa; padding: 4px; } .it-del svg.ic { width: 18px; height: 18px; }
+.it-add, .it-rep { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: #E8590C; font-weight: 600; font-size: 14px; padding: 8px 2px; }
+.it-rep { color: #444; font-weight: 500; } .it-add svg.ic, .it-rep svg.ic { width: 16px; height: 16px; }
+.it-sug { flex-wrap: wrap; overflow: visible; margin: 2px 0 6px; } .it-sug button { max-width: none; }
+.rl small b.neg { color: #C0392B; } .rl small b.pos { color: #1B8A4B; }
