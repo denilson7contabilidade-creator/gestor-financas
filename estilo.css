@@ -1133,3 +1133,10 @@ button.link { border: 0; background: none; color: #E8590C; font-size: 13px; padd
 .box h3 span.pos { color: #1B8A4B; } .box h3 span.neg { color: #C0392B; }
 .aviso-ok { color: #1B8A4B; font-weight: 600; text-align: center; margin: 10px 0; }
 .rl-bt > span { flex: 1; min-width: 0; margin-right: 10px; }
+/* v3.50 assinaturas */
+.sim-it { display: flex; width: 100%; align-items: center; gap: 10px; padding: 11px 4px; border: 0; border-top: 1px solid #f2f2f2; background: none; font-size: 14.5px; text-align: left; }
+.sim-it .n { flex: 1; } .sim-it .num { color: #555; }
+.sim-ck { width: 22px; height: 22px; border: 2px solid #ccc; border-radius: 6px; display: grid; place-items: center; flex: none; } .sim-ck svg { width: 14px; height: 14px; opacity: 0; color: #fff; }
+.sim-it.on .sim-ck { background: #1B8A4B; border-color: #1B8A4B; } .sim-it.on .sim-ck svg { opacity: 1; }
+label.chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 2px 0 10px; } label.chk input { width: 18px; height: 18px; margin: 0; }
+.rl small b.neg { color: #C0392B; } .rl small b.pos { color: #1B8A4B; }

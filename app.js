@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.49";
+const VERSAO_APP = "3.50";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -2250,9 +2250,33 @@ function valorFixoMes(f, ym) {
   return null;
 }
 const totFixos = (ym, tipo) => S.d.fixos.filter((f) => f.tipo === tipo).reduce((t, f) => { const x = valorFixoMes(f, ym); return t + (x ? x.v : 0); }, 0);
+// Assinaturas: recorrentes marcados como assinatura, com custo por mês e por ano e aviso quando o valor sobe
+function blocoAssinaturas(P, so) {
+  const ref = P.mes || (P.meses.includes(mesAtual()) ? mesAtual() : P.meses[P.meses.length - 1]);
+  const ativas = S.d.fixos.filter((f) => f.tipo === "despesa" && f.assin && f.inicio <= ref && (!f.fim || f.fim > ref));
+  if (!ativas.length) {
+    if (!S.d.fixos.some((f) => f.tipo === "despesa")) return { k: "", corpo: so ? `<p class="vazio">Nenhum recorrente de despesa.</p>` : "" };
+    return { k: so ? `<p class="k-media">Assinaturas</p>` : "", corpo: `<div class="box"><h3>Assinaturas</h3><p class="dv-nota" style="margin:0 0 8px">Streaming, apps, chip, academia… Marque quais recorrentes são assinaturas para ver quanto custam por ano e saber quando o preço sobe.</p><button class="btn leve" data-marcassin>${ic("check")}Marcar assinaturas</button></div>` };
+  }
+  const vm = (f, m) => { const x = valorFixoMes(f, m); return x && x.st !== "pulou" ? x.v : 0; };
+  // só compara quando o mês já foi confirmado (previsão não é aumento)
+  const its = ativas.map((f) => { const v = vm(f, ref), cx = valorFixoMes(f, ref), real = cx && cx.st === "ok", antes = real ? [somaMes(ref, -1), somaMes(ref, -2), somaMes(ref, -3)].map((m) => (m >= f.inicio ? vm(f, m) : 0)).find((x) => x > 0) || 0 : 0; return { f, v, antes }; }).sort((a, b) => b.v - a.v);
+  const tot = its.reduce((t, x) => t + x.v, 0);
+  const lista = its.map(({ f, v, antes }) => { const c = cat(f.cat), sub = antes && v > antes ? `<b class="neg">subiu ${fmt(antes)} → ${fmt(v)}</b>` : antes && v < antes ? `<b class="pos">baixou ${fmt(antes)} → ${fmt(v)}</b>` : "";
+    return `<div class="rl" data-det="fx:${f.id}"><span>${esc(f.nota || c.nome)}<small>${ehSoma(f) ? "vai somando" : `dia ${f.dia}`}${temCartao(f.cartao) ? ` · ${esc(cartao(f.cartao).nome)}` : ""} · ${fmt(v * 12)} por ano${sub ? " · " + sub : ""}</small></span><b class="num">${fmt(v)}</b></div>`; }).join("");
+  const box = `<div class="box"><h3>Assinaturas<span>${fmt(tot)}/mês · ${fmt(tot * 12)}/ano</span></h3>${lista}<button class="link" data-marcassin style="margin-top:6px">Marcar ou desmarcar assinaturas</button></div>`;
+  return { k: so ? `<div class="kps">${kpi("Por mês", fmt(tot), `${its.length} assinatura${its.length > 1 ? "s" : ""}`)}${kpi("Por ano", fmt(tot * 12), "se continuar igual", "amarelo")}</div>` : "", corpo: box };
+}
+async function marcarAssinaturas() {
+  const fs = S.d.fixos.filter((f) => f.tipo === "despesa" && (!f.fim || f.fim > mesAtual()));
+  const el = abrirCamada(`<h2>Quais são assinaturas?</h2><p class="dv-sub">Toque para marcar ou desmarcar.</p><div class="lista-escolha">${fs.map((f) => `<button class="sim-it ${f.assin ? "on" : ""}" data-fa="${f.id}"><span class="sim-ck">${ic("check")}</span><span class="n">${esc(f.nota || cat(f.cat).nome)}</span><span class="num">${ehSoma(f) ? "" : fmt(f.valor)}</span></button>`).join("")}</div><div class="botoes"><button class="btn preto" data-ok>Pronto</button></div>`);
+  el.querySelectorAll("[data-fa]").forEach((b) => (b.onclick = () => b.classList.toggle("on")));
+  $("[data-ok]", el).onclick = async () => { el.querySelectorAll("[data-fa]").forEach((b) => { const f = fixoPorId(b.dataset.fa); if (b.classList.contains("on")) f.assin = true; else delete f.assin; }); await salvar(); fechar(); atualizarFundo(); };
+}
 function relFixos(P, det) {
   if (!S.d.fixos.length) return { k: "", corpo: `<p class="vazio">${ic("repeat")}Nenhum lançamento fixo cadastrado.<br>Cadastre em Perfil → Lançamentos recorrentes.</p>` };
   if (det.startsWith("fx:")) return relUmFixo(P, fixoPorId(det.slice(3)));
+  if (det === "assin") { const b = blocoAssinaturas(P, true); return { k: b.k, corpo: b.corpo }; }
   const am = mesAtual(), varios = variosMeses(P), soD = det === "des", soR = det === "rec";
   const ref = P.mes || (P.meses.includes(am) ? am : P.meses[P.meses.length - 1]), ant = somaMes(ref, -1);
   // um mês: gráfico dos últimos 6 meses até ele; vários meses: o período escolhido
@@ -2307,7 +2331,7 @@ function relFixos(P, det) {
       <div class="cab-vs"><span></span><span></span><span>${mesCurto(ant)}</span><span>${mesCurto(ref)}</span><span></span></div>${linhas.join("")}
       <div class="lvs tot"><span></span><span class="n"><b>Total</b></span><span class="a num">${fmt(ta)}</span><b class="num">${fmt(tb)}</b>${chip(ta, tb, tipo)}</div></div>`;
   };
-  corpo += (soR ? "" : lista("despesa")) + (soD ? "" : lista("receita"));
+  corpo += (soR ? "" : lista("despesa")) + (soR ? "" : blocoAssinaturas(P, false).corpo) + (soD ? "" : lista("receita"));
   const top = mudancas.sort((a, b) => b.p - a.p).slice(0, 4);
   if (top.length) corpo += `<div class="box"><h3>O que mais mudou<span>${mesCurto(ant)} → ${mesCurto(ref)}</span></h3>${top.map((x) => `<div class="mud">${x.v}<span>${x.t}</span></div>`).join("")}</div>`;
   corpo += `<p class="rel-nota">Toque num fixo para ver o mês a mês dele. Valores em <span class="cinza">cinza</span> ainda não foram confirmados (é o valor cadastrado do fixo).${S.d.fixos.some((f) => f.varia) ? " Os de valor previsto (média) contam a média até você confirmar; confirmados, valem o valor real." : ""}</p>`;
@@ -2350,7 +2374,7 @@ function opcoesDetalhe(rel) {
   if (rel === "receitas") return [{ valor: "", rotulo: "Todas", icone: "trending-up", sub: "Inclui recebimentos de planos e empréstimos" },
     { valor: "fixas", rotulo: "Só fixas", icone: "repeat", sub: "Salário, vales…", grupo: "Tipo de receita" }, { valor: "avulsas", rotulo: "Só avulsas", icone: "plus", sub: "Extras, vendas, reembolsos…", grupo: "Tipo de receita" },
     ...tagsOp(), ...pesOp(), ...cats("receita"), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
-  if (rel === "fixos") return [{ valor: "", rotulo: "Receitas e despesas", icone: "repeat", sub: "Receitas fixas − despesas fixas = livre" }, { valor: "des", rotulo: "Só despesas fixas", icone: "receipt" }, { valor: "rec", rotulo: "Só receitas fixas", icone: "trending-up" },
+  if (rel === "fixos") return [{ valor: "", rotulo: "Receitas e despesas", icone: "repeat", sub: "Receitas fixas − despesas fixas = livre" }, { valor: "des", rotulo: "Só despesas fixas", icone: "receipt" }, { valor: "assin", rotulo: "Só assinaturas", icone: "tv", sub: "Custo por mês e por ano" }, { valor: "rec", rotulo: "Só receitas fixas", icone: "trending-up" },
     ...S.d.fixos.map((f) => ({ valor: "fx:" + f.id, rotulo: f.nota || cat(f.cat).nome, icone: cat(f.cat).icone, sub: `${f.tipo === "receita" ? "receita" : "despesa"} · ${ehSoma(f) ? `vai somando · média ${fmtR(mediaSoma(f))}` : `${f.varia ? "média " : ""}${fmtR(f.valor)}`}`, grupo: "Um recorrente" }))];
   if (rel === "es") return [{ valor: "", rotulo: "Todas as contas", icone: "wallet" }, ...(S.d.contas.some(ehBenef) ? [{ valor: "benef", rotulo: "Benefícios (VA/VR)", icone: "ticket" }] : []), ...S.d.contas.map((c) => ({ valor: "conta:" + c.id, rotulo: c.nome, icone: icConta(c), grupo: "Uma conta" }))];
   if (rel === "cartoes") return [{ valor: "", rotulo: "Todos os cartões", icone: "credit-card" }, ...S.d.cartoes.map((c) => ({ valor: c.id, rotulo: c.nome, icone: "credit-card", grupo: "Um cartão" }))];
@@ -2437,6 +2461,7 @@ ligar.relatorios = () => {
     verLista(nomes[k], (relES.listas || {})[k] || [], P.rot);
   }));
   corpo.querySelectorAll("[data-emprest]").forEach((b) => (b.onclick = abrirEmprestimos));
+  corpo.querySelectorAll("[data-marcassin]").forEach((b) => (b.onclick = marcarAssinaturas));
   corpo.querySelectorAll("[data-listacat]").forEach((b) => (b.onclick = () => verLista(cat(b.dataset.listacat).nome, (relES.recCat || []).filter((l) => l.cat === b.dataset.listacat), P.rot)));
   corpo.querySelectorAll("[data-listacart]").forEach((b) => (b.onclick = () => verLista(cat(b.dataset.listacart).nome, (relCartoes.itens || []).filter((l) => l.cat === b.dataset.listacart), P.rot)));
 };
@@ -4225,6 +4250,7 @@ function editarFixo(f, depois) {
     <label data-rotdia>Todo dia<select name="dia">${dias}</select></label></div>
     <label>Categoria<select name="cat">${cats.map((c) => `<option value="${c.id}" ${c.id === f.cat ? "selected" : ""}>${esc(c.nome)}</option>`).join("")}</select></label>
     <label>Começa em<select name="inicio">${(() => { const am = mesAtual(); let m = f.inicio < somaMes(am, -24) ? f.inicio : somaMes(am, -24); const o = []; for (; m <= somaMes(am, 12); m = somaMes(m, 1)) o.push(`<option value="${m}" ${m === f.inicio ? "selected" : ""}>${nomeMes(m)}</option>`); return o.join(""); })()}</select></label>
+    ${f.tipo === "despesa" ? `<label class="chk"><input type="checkbox" name="assin" ${f.assin ? "checked" : ""}> É uma assinatura (streaming, app, chip…)</label>` : ""}
     <p style="font-size:13px;color:#777;margin:-4px 0 6px" data-dicafx></p>
     <p style="font-size:13px;color:#777;margin:0 0 12px">As mudanças valem para os próximos meses. O que já foi confirmado não muda. Se puser o começo num mês que já passou e já lançou aquele mês, edite o lançamento e ligue ele a este recorrente (botão do recorrente no lançamento) para não contar duas vezes.</p>
     <p class="erro" data-e></p>
@@ -4237,6 +4263,7 @@ function editarFixo(f, depois) {
     if (f.fim && ini >= f.fim) return ($("[data-e]", el).textContent = `Ele termina em ${nomeMes(somaMes(f.fim, -1))}: o começo tem que ser antes.`);
     Object.assign(f, { nota: fm.nota.value.trim(), valor: v, dia: Number(fm.dia.value), cat: fm.cat.value, inicio: ini });
     if (vr) f.varia = vr; else delete f.varia;
+    if (fm.assin && fm.assin.checked) f.assin = true; else delete f.assin;
     if (vr === "soma") { f.conta = null; f.cartao = null; } else if (!f.conta && !f.cartao) f.conta = S.d.contas[0]?.id;
     await salvar(); fechar(); aviso("Recorrente atualizado."); setTimeout(depois, 0);
   };
