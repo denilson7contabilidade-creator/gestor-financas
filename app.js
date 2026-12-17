@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.53";
+const VERSAO_APP = "3.54";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -1276,7 +1276,7 @@ const ordemInicio = () => { try { return localStorage.getItem("gf_ordem_inicio")
 // Momento em que o lançamento foi criado: o id começa com Date.now() em base 36
 const quandoLancado = (l) => l.partesRend ? Math.max(...l.partesRend.map(quandoLancado)) : parseInt(String(l.partesDiv ? l.partesDiv[0].id : l.id).slice(0, 8), 36) || 0;
 
-function itemLanc(l, comData) {
+function itemLanc(l, comData, op = {}) {
   if (l.partesRend) {
     const i = invest(l.inv), nr = l.partesRend.filter((x) => x.tipo === "rend").length, ns = l.partesRend.length - nr;
     return `<button class="item" data-lanc="${l.id}">${bola(i.icone, corInv(i))}
@@ -1303,7 +1303,7 @@ function itemLanc(l, comData) {
     if (l.nota) partes.push(esc(c.nome));
     if (l.partesDiv) partes.push(l.partesDiv.map((x) => `${esc(nomeForma(x))} ${fmt(x.valor)}`).join(" + "));
     else if (l.div) { partes.push(`parte de ${fmt(totalDiv(l.div))}`); if (!l.cartao && l.conta) partes.push(`${ic("wallet")}${esc(conta(l.conta).nome)}`); }
-    if (l.cartao) {
+    if (l.cartao && !op.semCartao) {
       const fm = faturaDoLanc(l), paga = infoFatura(l.cartao, fm).falta === 0;
       partes.push(`${ic("credit-card")}${esc(cartao(l.cartao).nome)} · fat. ${MES3[Number(fm.slice(5)) - 1].replace(".", "")}${paga ? " ✓" : ""}`);
     }
@@ -1328,7 +1328,7 @@ function itemLanc(l, comData) {
   if (l.estorno && !l.credito && l.valor <= 0) return `<button class="item estornado" data-lanc="${l.id}">${bola(icone, cor)}
     <span class="meio"><div><s>${esc(titulo)}</s></div>${sub ? `<small>${sub}</small>` : ""}</span>
     <span class="val num"><s>${sinal}${fmt(l.valorOrig || 0)}</s></span></button>`;
-  return `<button class="item" data-lanc="${l.id}">${bola(icone, cor)}
+  return `<button class="item${sinal === "+ " ? " entra" : ""}" data-lanc="${l.id}">${bola(icone, cor)}
     <span class="meio"><div>${esc(titulo)}</div>${sub ? `<small>${sub}</small>` : ""}</span>
     <span class="val num">${sinal}${fmt(l.valor)}</span></button>`;
 }
@@ -2588,16 +2588,21 @@ ligar.relatorios = () => {
   corpo.querySelectorAll("[data-listacart]").forEach((b) => (b.onclick = () => verLista(cat(b.dataset.listacart).nome, (relCartoes.itens || []).filter((l) => l.cat === b.dataset.listacart), P.rot)));
 };
 
+// Pagamento dentro da fatura: entra na lista pela data, como no app do banco
+const linhaPgFatura = (l, cid, ym) => `<button class="item entra" data-lanc="${l.id}"><span class="bola">${ic("circle-check")}</span>
+  <span class="meio"><div>${l.data < vencimentoData(cid, ym) ? "Pagamento antecipado" : "Pagamento da fatura"}</div><small>${dataCurta(l.data)} · ${esc(conta(l.conta).nome)}</small></span>
+  <span class="val num">+ ${nf2.format(l.valor / 100)}</span></button>`;
 function verFaturas(cid, mesIni) {
   let ym = mesIni || faturaAberta(cid);
   const el = abrirCamada(`<div data-c></div>`, { aoFechar: () => desenhar() });
   const pintar = () => {
-    const f = infoFatura(cid, ym);
+    const f = infoFatura(cid, ym), pgs = pagamentosFatura(cid, ym);
     $("[data-c]", el).innerHTML = `<h2>${esc(cartao(cid).nome)}</h2>
       <div class="ano-nav"><button data-m="-1">${ic("chevron-left")}</button><span>Fatura de ${nomeMes(ym)}</span><button data-m="1">${ic("chevron-right")}</button></div>
       <p style="text-align:center;color:#777;margin:0 0 4px;font-size:14px">Vence ${dataCurta(vencimentoData(cid, ym))}</p>
-      ${destaqueFatura(f.total, f.pago, f.falta, "", pagamentosFatura(cid, ym).map((l) => dataCurta(l.data)).join(", "))}
-      <div style="margin:0 -18px">${f.itens.map((l) => itemLanc(l, true)).join("") || `<p class="vazio" style="padding:20px">Nenhuma compra nesta fatura.</p>`}</div>
+      ${destaqueFatura(f.total, f.pago, f.falta, "")}
+      <div style="margin:0 -18px">${[...f.itens.map((l) => ({ d: l.data, h: itemLanc(l, true, { semCartao: true }) })), ...pgs.map((l) => ({ d: l.data, h: linhaPgFatura(l, cid, ym) }))]
+        .sort((a, b) => b.d.localeCompare(a.d)).map((x) => x.h).join("") || `<p class="vazio" style="padding:20px">Nenhuma compra nesta fatura.</p>`}</div>
       <div class="botoes" style="margin-top:14px">${f.falta > 0 ? `<button class="btn preto" data-pg>${f.pago ? `Pagar ${fmtR(f.falta)}` : "Pagar esta fatura"}</button>` : ""}</div>`;
     el.querySelectorAll("[data-m]").forEach((b) => (b.onclick = () => { ym = somaMes(ym, Number(b.dataset.m)); pintar(); }));
     el.querySelectorAll("[data-lanc]").forEach((b) => (b.onclick = () => abrirLanc(b.dataset.lanc)));

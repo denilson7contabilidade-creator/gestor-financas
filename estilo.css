@@ -1166,3 +1166,9 @@ label.chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margi
 .gav .gav-l { display: flex; justify-content: space-between; align-items: center; padding: 14px 4px; border-bottom: 1px solid #f0f0f0; font-size: 15px; }
 .gav .gav-l span { display: flex; align-items: center; gap: 10px; } .gav .gav-l svg.ic { width: 19px; height: 19px; color: #666; }
 .gav .gav-l b { font-weight: 500; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .gav .gav-l b.cz { color: #bbb; }
+
+/* v3.54 receitas (e pagamento na fatura) em verde */
+.item.entra { background: #F1FAF4; }
+.item.entra .bola, .item.entra .bola.cor { background: #D7F0DF; color: #1B8A4B; }
+.item.entra .val { color: #1B8A4B; font-weight: 600; }
+.item.entra + .item.entra { border-top-color: #DCEFE2; }
