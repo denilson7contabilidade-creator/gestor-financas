@@ -1154,3 +1154,15 @@ label.chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margi
 .it-l2 .it-cat { height: 38px; }
 .it-tot { display: block; text-align: right; color: #666; font-size: 12.5px; min-height: 2px; margin-top: 2px; }
 .gp-l svg.ic { width: 18px; height: 18px; color: #999; }
+/* v3.53 tela de lançar limpa */
+.chip.pg-res { background: var(--branco); border: 1.5px solid #DDD; max-width: 100%; }
+.chip.pg-res svg.ic:last-child { width: 15px; height: 15px; color: #999; flex: none; }
+.extras-l { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: -2px 0 8px; }
+.extras-l[hidden], .lim-ed[hidden] { display: none; }
+.extras-l .marca { background: #FFF1E8; color: #8A3A0C; border-radius: 8px; padding: 5px 9px; font-size: 12.5px; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.extras-l .mais-op { display: inline-flex; align-items: center; gap: 5px; background: var(--branco); border: 1.5px solid #DDD; border-radius: 10px; padding: 6px 10px; font-size: 13px; }
+.extras-l .mais-op svg.ic { width: 16px; height: 16px; }
+.teclado-area > .lim-ed { margin: -4px 2px 8px; }
+.gav .gav-l { display: flex; justify-content: space-between; align-items: center; padding: 14px 4px; border-bottom: 1px solid #f0f0f0; font-size: 15px; }
+.gav .gav-l span { display: flex; align-items: center; gap: 10px; } .gav .gav-l svg.ic { width: 19px; height: 19px; color: #666; }
+.gav .gav-l b { font-weight: 500; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .gav .gav-l b.cz { color: #bbb; }
