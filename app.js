@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.54";
+const VERSAO_APP = "3.55";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -534,10 +534,17 @@ function aReceber() {
   const grupos = {};
   for (const l of S.d.lancs) if (l.tipo === "despesa" && l.paga && !l.recebido) { const k = l.parc ? "g:" + l.parc.g : l.id; (grupos[k] ||= []).push(l); }
   const porP = {};
-  for (const gs of Object.values(grupos)) { const r = gs.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)), v = gs.reduce((t, x) => t + valorEf(x), 0); if (v <= 0) continue; const o = (porP[r.paga] ||= { pessoa: r.paga, total: 0, itens: [] }); o.total += v; o.itens.push({ l: r, v, gs }); }
+  for (const gs of Object.values(grupos)) { const r = gs.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)), v = gs.reduce((t, x) => t + parteDe(x), 0); if (v <= 0) continue; const o = (porP[r.paga] ||= { pessoa: r.paga, total: 0, itens: [] }); o.total += v; o.itens.push({ l: r, v, gs }); }
   return Object.values(porP).sort((a, b) => b.total - a.total);
 }
 const valorEf = (l) => l.valor - (l.estorno ? Math.min(l.valor, l.estorno.valor) : 0);
+// Parte que a outra pessoa vai te pagar (l.pagaV = valor da compra inteira; sem pagaV = tudo).
+// Numa compra parcelada a parte é repartida entre as parcelas, na proporção de cada uma.
+const parteDe = (l) => {
+  const v = valorEf(l); if (!(l.pagaV > 0)) return v; if (!l.parc) return Math.min(l.pagaV, v);
+  const gs = S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g).sort((a, b) => a.parc.n - b.parc.n), tot = gs.reduce((t, x) => t + valorEf(x), 0), pt = Math.min(l.pagaV, tot);
+  let acc = 0; for (const x of gs) { const q = x === gs[gs.length - 1] ? pt - acc : tot ? Math.round((pt * valorEf(x)) / tot) : 0; if (x === l) return q; acc += q; } return 0;
+};
 const comEf = (l) => (l.estorno ? { ...l, valor: valorEf(l), valorOrig: l.valor } : l);
 const faturaCredito = (l) => { const a = faturaDoLanc(l), b = faturaDe(l.cartao, l.estorno.data); return a > b ? a : b; };
 function compras() {
@@ -545,13 +552,17 @@ function compras() {
   for (const l of S.d.lancs) if (ehParcCartao(l)) (grupos[l.parc.g] ||= []).push(l);
   const out = [];
   for (const l of S.d.lancs) {
-    if (!ehParcCartao(l)) { out.push(l.paga && l.tipo === "despesa" ? { ...l, valor: 0, valorOrig: valorEf(l), aReceber: true } : comEf(l)); continue; }
+    if (!ehParcCartao(l)) {
+      if (l.paga && l.tipo === "despesa") { const pt = parteDe(l), v = valorEf(l); out.push(pt >= v ? { ...l, valor: 0, valorOrig: v, aReceber: true } : { ...l, valor: v - pt, valorOrig: v, aRecParte: pt }); }
+      else out.push(comEf(l));
+      continue;
+    }
     const gs = grupos[l.parc.g];
     if (gs.reduce((a, b) => (b.parc.n < a.parc.n ? b : a)) !== l) continue; // só a 1ª parcela (a da compra) representa o grupo
     const outra = gs.find((x) => x !== l) || l, est = gs.find((x) => x.estorno);
     out.push({ ...l, valor: gs.reduce((t, x) => t + valorEf(x), 0), compraParc: { t: l.parc.t, cada: outra.valor },
       ...(est ? { estorno: { data: est.estorno.data, valor: gs.reduce((t, x) => t + (x.estorno ? Math.min(x.valor, x.estorno.valor) : 0), 0) }, valorOrig: gs.reduce((t, x) => t + x.valor, 0) } : {}) });
-    if (l.paga) { const u = out[out.length - 1]; u.valorOrig = u.valor; u.valor = 0; u.aReceber = true; }
+    if (l.paga) { const u = out[out.length - 1], pt = l.pagaV > 0 ? Math.min(l.pagaV, u.valor) : u.valor; u.valorOrig = u.valor; if (pt >= u.valor) { u.valor = 0; u.aReceber = true; } else { u.valor -= pt; u.aRecParte = pt; } }
   }
   return out;
 }
@@ -588,6 +599,8 @@ function saldoConta(id, ate) {
   let s = conta(id).saldoInicial || 0;
   const h = ate || hoje();
   for (const l of S.d.lancs) {
+    // pessoa te pagou a compra: entra na data em que ela pagou (mesmo que a parcela seja de um mês futuro)
+    if (l.tipo === "despesa" && l.recebido && l.recebido.conta === id && l.recebido.data <= h) s += parteDe(l);
     if (l.data > h) continue;
     if (l.tipo === "receita" && l.conta === id) s += l.valor;
     else if (l.tipo === "despesa" && !l.cartao && l.conta === id) s -= valorEf(l);
@@ -595,7 +608,7 @@ function saldoConta(id, ate) {
     else if (l.tipo === "transf") { if (l.conta === id) s -= l.valor; if (l.destino === id) s += l.valor; }
     else if (l.tipo === "aplic" && l.conta === id) s -= l.valor;
     else if (l.tipo === "resg" && l.conta === id) s += l.valor;
-    if (l.tipo === "despesa" && l.recebido && l.recebido.conta === id && l.recebido.data <= h) s += valorEf(l); // pessoa te pagou a compra
+
   }
   // empréstimos que você pegou: o dinheiro que entrou e o que você já devolveu
   for (const d of S.d.dividas || []) { if (d.conta === id && d.data <= h) s += d.valor; for (const p of d.pagos) if (p.conta === id && p.data <= h) s -= p.valor; }
@@ -968,7 +981,7 @@ function telaInicio() {
   const [a, m] = S.mes.split("-");
   const hj = hoje();
   const porLanc = ordemInicio() === "lanc";
-  const doMes = juntarDivididas(compras().filter((l) => l.data.startsWith(S.mes)))
+  const doMes = [...juntarDivididas(compras().filter((l) => l.data.startsWith(S.mes))), ...recebimentosMes(S.mes)]
     .sort(porLanc ? (x, y) => quandoLancado(y) - quandoLancado(x) || (y.id < x.id ? -1 : y.id > x.id ? 1 : 0)
       : (x, y) => y.data.localeCompare(x.data) || y.id.localeCompare(x.id));
 
@@ -1153,13 +1166,24 @@ function cartaoAReceber() {
   return `<button class="arec-card" data-areceber><span class="bola" style="background:#E8F7EF;color:#1B8A4B">${ic("hand-coins")}</span><span class="meio"><b>A receber de pessoas</b><small>${ps.slice(0, 3).map((p) => `${esc(pessoa(p.pessoa).nome)} ${fmt(p.total)}`).join(" · ")}${ps.length > 3 ? " · …" : ""}</small></span><b class="num">${fmtR(tot)}</b></button>`;
 }
 // Quem te deve por compras que você fez para outra pessoa. "Recebi" marca as compras e o dinheiro entra na conta escolhida.
+// Dinheiro que a pessoa te devolveu (botão "Recebi"): vira uma linha verde (+) na lista, no dia em que entrou.
+// Não é receita (não entra em "Receitas do mês"): só repõe a parte dela da compra. Entra no saldo da conta escolhida.
+function recebimentosMes(ym) {
+  const g = {};
+  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.paga && l.recebido && l.recebido.data.startsWith(ym)) {
+    const k = `${l.paga}|${l.recebido.data}|${l.recebido.conta}`;
+    const o = (g[k] ||= { id: "rcb-" + k, tipo: "receb", paga: l.paga, data: l.recebido.data, conta: l.recebido.conta, valor: 0, ts: l.recebido.em || 0, compras: new Map() });
+    o.valor += parteDe(l); o.compras.set(l.parc ? l.parc.g : l.id, l.nota || cat(l.cat).nome);
+  }
+  return Object.values(g).filter((o) => o.valor > 0).map((o) => ({ ...o, nomes: [...new Set(o.compras.values())] }));
+}
 function abrirAReceber() {
   const el = abrirCamada(`<div data-arc></div>`);
   const pintar = () => {
     const ps = aReceber(), rec = S.d.lancs.filter((l) => l.tipo === "despesa" && l.paga && l.recebido && l.recebido.data >= somaDias(hoje(), -45) && (!l.parc || l.parc.n === 1));
     $("[data-arc]", el).innerHTML = `<h2>A receber</h2><p class="dv-sub">Compras que você fez para outras pessoas. Não contam nas suas despesas.</p>
       ${ps.map((p, i) => `<div class="box arc-p"><div class="arc-cab"><b>${esc(pessoa(p.pessoa).nome)}</b><b class="num pos">${fmtR(p.total)}</b></div>
-        <div class="cartao-box">${p.itens.sort((a, b) => b.l.data.localeCompare(a.l.data)).map((x) => itemLanc(compras().find((c) => c.id === x.l.id) || x.l, true)).join("")}</div>
+        <div class="cartao-box">${p.itens.sort((a, b) => b.l.data.localeCompare(a.l.data)).map((x) => itemLanc(compras().find((c) => c.id === x.l.id) || x.l, true, { aRec: x.v })).join("")}</div>
         <button class="btn preto" data-recebi="${i}">Recebi de ${esc(pessoa(p.pessoa).nome)} · ${fmtR(p.total)}</button></div>`).join("") || `<p class="vazio">Ninguém te deve nada agora.</p>`}
       ${rec.length ? `<div class="box sem-pad"><h3 class="h3pad">Recebidos nos últimos 45 dias</h3>${rec.map((l) => `<div class="rl"><span>${esc(l.nota || cat(l.cat).nome)}<small>${esc(pessoa(l.paga).nome)} pagou em ${dataCurta(l.recebido.data)} · ${esc(conta(l.recebido.conta).nome)}</small></span><button class="link" data-desf="${l.id}">desfazer</button></div>`).join("")}</div>` : ""}
       <p class="dv-nota">Para marcar uma compra como "outra pessoa paga", use o botão ${ic("hand-coins")} ao lançar ou editar.</p>`;
@@ -1168,7 +1192,7 @@ function abrirAReceber() {
       const p = ps[Number(b.dataset.recebi)], contas = S.d.contas.filter((c) => !ehBenef(c));
       const c = contas.length === 1 ? contas[0].id : await escolher("Entrou em qual conta?", contas.map((x) => ({ valor: x.id, rotulo: x.nome, icone: icConta(x) })), contas[0].id);
       if (!c) return;
-      for (const x of p.itens) for (const g of x.gs) g.recebido = { data: hoje(), conta: c };
+      const em = Date.now(); for (const x of p.itens) for (const g of x.gs) g.recebido = { data: hoje(), conta: c, em };
       await salvar(); aviso(`Recebido de ${pessoa(p.pessoa).nome}: ${fmtR(p.total)} na ${conta(c).nome}.`); atualizarFundo(); pintar();
     }));
     el.querySelectorAll("[data-desf]").forEach((b) => (b.onclick = async () => {
@@ -1274,9 +1298,12 @@ const secaoFamilia = () => `<section class="secao"><h2>Apps da família</h2><div
 // Ordem da lista do Início: "lanc" (últimos lançados primeiro, padrão) ou "dia" (agrupado por data)
 const ordemInicio = () => { try { return localStorage.getItem("gf_ordem_inicio") || "lanc"; } catch { return "lanc"; } };
 // Momento em que o lançamento foi criado: o id começa com Date.now() em base 36
-const quandoLancado = (l) => l.partesRend ? Math.max(...l.partesRend.map(quandoLancado)) : parseInt(String(l.partesDiv ? l.partesDiv[0].id : l.id).slice(0, 8), 36) || 0;
+const quandoLancado = (l) => l.tipo === "receb" ? l.ts || Date.parse(l.data + "T12:00") : l.partesRend ? Math.max(...l.partesRend.map(quandoLancado)) : parseInt(String(l.partesDiv ? l.partesDiv[0].id : l.id).slice(0, 8), 36) || 0;
 
 function itemLanc(l, comData, op = {}) {
+  if (l.tipo === "receb") return `<button class="item entra" data-areceber>${bola("hand-coins")}
+    <span class="meio"><div>Recebido de ${esc(pessoa(l.paga).nome)}</div><small>${comData ? dataCurta(l.data) + " · " : ""}${ic("wallet")}${esc(conta(l.conta).nome)} · ${esc(l.nomes.join(", "))}</small></span>
+    <span class="val num">+ ${fmt(l.valor)}</span></button>`;
   if (l.partesRend) {
     const i = invest(l.inv), nr = l.partesRend.filter((x) => x.tipo === "rend").length, ns = l.partesRend.length - nr;
     return `<button class="item" data-lanc="${l.id}">${bola(i.icone, corInv(i))}
@@ -1319,8 +1346,9 @@ function itemLanc(l, comData, op = {}) {
   }
   if (l.paga && l.tipo === "despesa" && !l.credito) {
     const rc = l.recebido || (l.partesDiv ? null : null);
-    partes.push(`<b class="arec">${ic("hand-coins")}${rc ? `${esc(pessoa(l.paga).nome)} pagou em ${dataCurta(rc.data)}` : `${esc(pessoa(l.paga).nome)} vai te pagar`}</b>`);
-    if (l.aReceber) { sub = partes.join(" · "); return `<button class="item areceber" data-lanc="${l.id}">${bola(icone, cor)}<span class="meio"><div>${esc(titulo)}</div><small>${sub}</small></span><span class="val num">${fmt(l.valorOrig)}</span></button>`; }
+    const pq = l.aRecParte ? ` ${fmtR(l.aRecParte)} de ${fmtR(l.valorOrig)}` : "";
+    partes.push(`<b class="arec">${ic("hand-coins")}${rc ? `${esc(pessoa(l.paga).nome)} pagou${pq} em ${dataCurta(rc.data)}` : `${esc(pessoa(l.paga).nome)} vai te pagar${pq}`}</b>`);
+    if (l.aReceber || op.aRec) { sub = partes.join(" · "); return `<button class="item areceber" data-lanc="${l.id}">${bola(icone, cor)}<span class="meio"><div>${esc(titulo)}</div><small>${sub}</small></span><span class="val num">${fmt(op.aRec || l.valorOrig)}</span></button>`; }
   }
   if (l.credito) { const o = S.d.lancs.find((x) => x.id === l.id); titulo = `Estorno · ${titulo}`; sinal = "+ "; partes.unshift(`compra de ${dataCurta(o ? o.data : l.data)}`); }
   else if (l.estorno) partes.push(`<b class="est">${l.valor <= 0 ? "estornada" : `estorno de ${fmt(l.estorno.valor)}`} em ${dataCurta(l.estorno.data)}</b>`);
@@ -1343,7 +1371,7 @@ ligar.inicio = () => {
   document.querySelectorAll("[data-irrel]").forEach((b) => (b.onclick = () => { S.aba = "relatorios"; S.rf = { per: { t: "mes", ym: S.mes }, rel: "es", det: b.dataset.irrel === "benef" ? "benef" : "" }; guardarFiltro(); desenhar(); scrollTo(0, 0); }));
   const ai = $(".atalhos [data-abririnv]"); if (ai) ai.onclick = abrirInvestimentos;
   const fm = $(".atalhos [data-fatmes]"); if (fm) fm.onclick = () => abrirFaturasMes(S.mes);
-  const arc = $("[data-areceber]"); if (arc) arc.onclick = () => abrirAReceber();
+  document.querySelectorAll("[data-areceber]").forEach((arc) => (arc.onclick = () => abrirAReceber()));
   const fsg = $("[data-fatseg]"); if (fsg) fsg.onclick = () => abrirFaturasMes(fsg.dataset.fatseg);
   document.querySelectorAll(".topo-n [data-consid]").forEach((b) => (b.onclick = () => { const [t, q] = b.dataset.consid.split("|"); verConsiderado(t, q, S.mes); }));
   $("#lista").onclick = (e) => {
@@ -2140,8 +2168,8 @@ function esMov(de, ate, ids) {
     else if (l.tipo === "despesa" && !l.cartao && ids.has(l.conta)) Sx += valorEf(l);
     else if ((l.tipo === "fatura" || l.tipo === "aplic") && ids.has(l.conta)) Sx += l.valor;
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) Sx += l.valor; if (b && !a) E += l.valor; }
-    if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= de && l.recebido.data <= ate) E += valorEf(l);
   }
+  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= de && l.recebido.data <= ate) E += parteDe(l);
   for (const d of S.d.dividas || []) { if (ids.has(d.conta) && d.data >= de && d.data <= ate) E += d.valor; for (const p of d.pagos) if (ids.has(p.conta) && p.data >= de && p.data <= ate) Sx += p.valor; }
   return { E, Sx };
 }
@@ -2221,7 +2249,7 @@ function relES(P, det) {
     else if (l.tipo === "aplic" && ids.has(l.conta)) sai.aplic.push(l);
     else if (l.tipo === "transf") { const a = ids.has(l.conta), b = ids.has(l.destino); if (a && !b) sai.tr.push(l); if (b && !a) ent.tr.push(l); }
   }
-  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= P.de && l.recebido.data <= ate) ent.dev.push({ ...l, valor: valorEf(l), data: l.recebido.data });
+  for (const l of S.d.lancs) if (l.tipo === "despesa" && l.recebido && ids.has(l.recebido.conta) && l.recebido.data >= P.de && l.recebido.data <= ate) ent.dev.push({ ...l, valor: parteDe(l), data: l.recebido.data });
   const empE = [], empS = [];
   for (const d of S.d.dividas) { if (ids.has(d.conta) && d.data >= P.de && d.data <= ate) empE.push(d); for (const p of d.pagos) if (ids.has(p.conta) && p.data >= P.de && p.data <= ate) empS.push({ ...p, d }); }
   const E = somaV(ent.rec) + somaV(ent.resg) + somaV(ent.tr) + somaV(ent.dev) + somaV(empE), Sx = somaV(sai.fat) + somaV(sai.vista) + somaV(sai.aplic) + somaV(sai.tr) + somaV(empS);
@@ -2962,7 +2990,7 @@ function abrirEditor(l, opc = {}) {
   }
   // ligação com um recorrente (editar um lançamento: "é o Salário de outubro")
   const ligAntes = editando ? l.fixo || "" : "";
-  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || ""; E.paga = editando ? l.paga || "" : "";
+  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || ""; E.paga = editando ? l.paga || "" : ""; E.pagaV = editando && l.pagaV > 0 ? l.pagaV : 0;
   // itens: editando uma parcela, a lista fica na 1ª parcela (a que representa a compra)
   const repItens = editando && ehParcCartao(l) ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g).find((x) => x.itens) : null;
   E.itens = ((repItens || fonte || {}).itens || []).map((i) => ({ ...i }));
@@ -3134,7 +3162,7 @@ function abrirEditor(l, opc = {}) {
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
     const extra = (E.tipo === "despesa" ? `<button class="chip ${E.itens.length ? "cartao" : ""}" data-itens>${ic("list")}<span>${E.itens.length ? `${E.itens.length} ite${E.itens.length > 1 ? "ns" : "m"}` : "Itens"}</span></button>` : "") + (E.tipo === "despesa" || E.tipo === "receita"
       ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "")
-      + (E.tipo === "despesa" && !opc.fixo && !E.lig ? `<button class="chip ${E.paga ? "cartao" : ""}" data-paga>${ic("hand-coins")}<span>${E.paga ? `${esc(pessoa(E.paga).nome)} vai pagar` : "Outra pessoa paga?"}</span></button>` : "");
+      + (E.tipo === "despesa" && !opc.fixo && !E.lig ? `<button class="chip ${E.paga ? "cartao" : ""}" data-paga>${ic("hand-coins")}<span>${E.paga ? (E.pagaV ? `${esc(pessoa(E.paga).nome)} paga ${fmtR(E.pagaV)}` : `${esc(pessoa(E.paga).nome)} paga tudo`) : "Outra pessoa paga?"}</span></button>` : "");
     const div = !editando && !E.repetir && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
     // Tela limpa: os botões ficam guardados (escondidos); na tela aparece um resumo do pagamento,
     // as marcas do que está em uso e "Mais opções". Cada linha das gavetas aciona o botão guardado.
@@ -3180,7 +3208,19 @@ function abrirEditor(l, opc = {}) {
     const btg = $("[data-tag]", el);
     if (btg) btg.onclick = async () => { const t = await escolherTag(E.tag); if (t !== undefined) { E.tag = t; pintarChips(); } };
     const bpg = $("[data-paga]", el);
-    if (bpg) bpg.onclick = async () => { const p = await escolherPessoa(E.paga, "Quem vai te pagar esta compra?"); if (p !== undefined) { E.paga = p; pintarChips(); } };
+    if (bpg) bpg.onclick = async () => {
+      const p = await escolherPessoa(E.paga, "Quem vai te pagar esta compra?"); if (p === undefined) return;
+      E.paga = p; if (!p) { E.pagaV = 0; pintarChips(); return; }
+      const tot = calc().valor; if (!(tot > 0)) { E.pagaV = 0; pintarChips(); return; }
+      const nm = pessoa(p).nome, met = Math.round(tot / 2);
+      const m = await escolher(`Quanto ${nm} vai te pagar?`, [
+        { valor: "tudo", rotulo: `Tudo (${fmtR(tot)})`, sub: "a compra não conta nos seus gastos", icone: "hand-coins" },
+        { valor: "metade", rotulo: `Metade (${fmtR(met)})`, sub: `sua parte: ${fmtR(tot - met)}`, icone: "users" },
+        { valor: "outro", rotulo: "Outro valor", sub: "você digita quanto", icone: "pencil" }], !E.pagaV ? "tudo" : E.pagaV === met ? "metade" : "outro");
+      if (m === "metade") E.pagaV = met; else if (m === "tudo") E.pagaV = 0;
+      else if (m === "outro") { const t = await pedirTexto(`Quanto ${nm} vai te pagar?`, `Valor (compra de ${fmtR(tot)})`, nf2.format(met / 100)); const v = t ? lerValor(t) : 0; if (v > 0 && v < tot) E.pagaV = v; else if (v >= tot) E.pagaV = 0; }
+      pintarChips();
+    };
     const bps = $("[data-pessoa]", el);
     if (bps) bps.onclick = async () => { const p = await escolherPessoa(E.pessoa); if (p !== undefined) { E.pessoa = p; pintarChips(); } };
     const bl = $("[data-lig]", el);
@@ -3369,7 +3409,7 @@ function abrirEditor(l, opc = {}) {
     if (base.cartao && E.fatMes) base.fatMes = E.fatMes;
     if (E.tipo === "despesa" || E.tipo === "receita") { if (E.tag) base.tag = E.tag; if (E.pessoa) base.pessoa = E.pessoa; }
     const itensB = E.tipo === "despesa" && E.itens.length ? E.itens.map((i) => ({ ...i })) : null;
-    if (E.tipo === "despesa" && E.paga) base.paga = E.paga;
+    if (E.tipo === "despesa" && E.paga) { base.paga = E.paga; if (E.pagaV > 0 && E.pagaV < r.valor) base.pagaV = E.pagaV; }
 
     let msg = "Lançamento adicionado.";
     const parcelado = (E.cartao || E.tipo === "receita") && E.parcelas > 1;
@@ -3387,7 +3427,7 @@ function abrirEditor(l, opc = {}) {
       if (!base.fatMes) delete alvo.fatMes;
       // etiqueta e pessoa valem para a compra inteira (todas as parcelas)
       const grp = alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo];
-      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; if (base.paga) x.paga = base.paga; else { delete x.paga; delete x.recebido; } }
+      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; if (base.paga) x.paga = base.paga; else { delete x.paga; delete x.recebido; } if (base.pagaV) x.pagaV = base.pagaV; else delete x.pagaV; }
       if (itensB) grp.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)).itens = itensB;
       if (!alvo.cartao && alvo.tipo !== "receita") delete alvo.parc;
       msg = "Alterações salvas.";
