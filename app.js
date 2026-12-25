@@ -1,7 +1,7 @@
 "use strict";
 /* Gestor de Finanças — app instalável, dados guardados só no aparelho e criptografados. */
 
-const VERSAO_APP = "3.55";
+const VERSAO_APP = "3.56";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const ic = (n) => `<svg class="ic" viewBox="0 0 24 24">${ICONES[n] || ICONES["circle-ellipsis"]}</svg>`;
@@ -426,7 +426,7 @@ function gerirPessoas() {
   const el = abrirCamada(`<div data-gp></div>`);
   const pintar = () => {
     const ps = pessoasOrdem(), ts = tagsUsadas();
-    const nUso = (id) => S.d.lancs.filter((l) => l.pessoa === id || l.paga === id).length + S.d.dividas.filter((d) => d.pessoa === id).length;
+    const nUso = (id) => S.d.lancs.filter((l) => l.pessoa === id || l.paga === id || (l.rat && l.rat.ps.some((x) => x.p === id))).length + S.d.dividas.filter((d) => d.pessoa === id).length;
     $("[data-gp]", el).innerHTML = `<h2>Pessoas e etiquetas</h2>
       <div class="box sem-pad"><h3 class="h3pad">Pessoas<span>${ps.length}</span></h3>${ps.map((p) => `<button class="rl rl-bt gp-l" data-gpp="${p.id}"><span>${esc(p.nome)}<small>${nUso(p.id)} lançamento(s)</small></span>${ic("pencil")}</button>`).join("") || `<p class="vazio" style="padding:12px">Nenhuma pessoa.</p>`}</div>
       <div class="box sem-pad"><h3 class="h3pad">Etiquetas<span>${ts.length}</span></h3>${ts.map((t) => `<button class="rl rl-bt gp-l" data-gpt="${esc(t)}"><span>#${esc(t)}<small>${S.d.lancs.filter((l) => l.tag === t).length} lançamento(s)</small></span>${ic("pencil")}</button>`).join("") || `<p class="vazio" style="padding:12px">Nenhuma etiqueta.</p>`}</div>`;
@@ -441,7 +441,7 @@ function gerirPessoas() {
         const n = S.d.lancs.filter((l) => l.pessoa === p.id).length;
         if (!(await confirmar(`Apagar ${p.nome}?`, n ? `${n} lançamento(s) ficam sem "Para quem". Valores e o resto continuam iguais.` : "Ela some das listas.", "Apagar", true))) return;
         for (const l of S.d.lancs) if (l.pessoa === p.id) delete l.pessoa;
-        if (S.d.lancs.some((l) => l.paga === p.id) || S.d.dividas.some((d) => d.pessoa === p.id)) p.oculta = true; else S.d.pessoas = S.d.pessoas.filter((x) => x.id !== p.id);
+        if (S.d.lancs.some((l) => l.paga === p.id || (l.rat && l.rat.ps.some((x) => x.p === p.id))) || S.d.dividas.some((d) => d.pessoa === p.id)) p.oculta = true; else S.d.pessoas = S.d.pessoas.filter((x) => x.id !== p.id);
         await salvar(); aviso(`${p.nome} apagada.`); atualizarFundo(); pintar();
       }
     }));
@@ -481,6 +481,43 @@ const resumoItens = (l) => { const ns = l.itens.map(nomeIt); return ns.length <=
 const semAc = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 const lerQtd = (t) => { const v = Number(String(t || "").replace(",", ".")); return v > 0 ? Math.round(v * 1000) / 1000 : 1; };
 // Editor da lista de itens
+// Presente/compra dividida: outra pessoa pagou a loja, você deu só a sua parte.
+// O lançamento vale a sua parte (é o que conta); o total e a parte de cada um ficam anotados (l.rat).
+function editarRateio(E, aoOk, base = 0) {
+  let tot = (E.rat && E.rat.tot) || base || 0;
+  let rows = E.rat ? E.rat.ps.map((x) => ({ ...x })) : [];
+  if (!rows.length) rows.push({ p: "", v: 0 });
+  const el = abrirCamada(`<div data-rat></div>`);
+  const outros = () => rows.reduce((t, r) => t + (r.v || 0), 0), minha = () => tot - outros();
+  const minhaTxt = () => (tot > 0 ? (minha() > 0 ? `Sua parte: <b>${fmtR(minha())}</b> de ${fmtR(tot)}` : minha() === 0 ? "Sua parte ficou zerada" : `As partes passaram <b>${fmtR(-minha())}</b> do total`) : "Digite o valor total");
+  const pintar = () => {
+    $("[data-rat]", el).innerHTML = `<h2>Dividido com outras pessoas</h2><p class="dv-sub">Outra pessoa pagou a loja e você deu a sua parte. Conta só a sua parte; o total fica anotado.</p>
+      <label class="rat-tot"><small>Valor total (${esc(E.nota || cat(E.cat).nome)})</small><input data-rtot inputmode="decimal" value="${tot > 0 ? nf2.format(tot / 100) : ""}" placeholder="0,00"></label>
+      <h3 class="rat-h">Parte de cada um</h3>
+      <div class="rat-ls">${rows.map((r, i) => `<div class="rat-l"><button type="button" class="rat-p ${r.p ? "on" : ""}" data-rp="${i}">${ic("user-round")}<span>${r.p ? esc(pessoa(r.p).nome) : "Escolher pessoa"}</span></button>
+        <input data-rv="${i}" inputmode="decimal" value="${r.v > 0 ? nf2.format(r.v / 100) : ""}" placeholder="0,00"><button type="button" class="it-del" data-rdel="${i}" aria-label="Tirar">${ic("x")}</button></div>`).join("")}</div>
+      <div class="rat-acoes"><button type="button" class="it-add" data-radd>${ic("plus")}Adicionar pessoa</button><button type="button" class="it-add" data-rigual>${ic("users")}Dividir igual</button></div>
+      <p class="dv-falta${minha() > 0 ? " ok" : ""}" data-rmin>${minhaTxt()}</p>
+      <div class="botoes"><button type="button" class="btn contorno" data-rsem>Não é dividido</button><button type="button" class="btn preto" data-rok>Pronto</button></div>`;
+    const atual = () => { const m = $("[data-rmin]", el); m.innerHTML = minhaTxt(); m.className = "dv-falta" + (minha() > 0 ? " ok" : ""); };
+    $("[data-rtot]", el).oninput = (e) => { tot = lerValor(e.target.value) || 0; atual(); };
+    el.querySelectorAll("[data-rv]").forEach((x) => (x.oninput = () => { rows[x.dataset.rv].v = lerValor(x.value) || 0; atual(); }));
+    el.querySelectorAll("[data-rp]").forEach((x) => (x.onclick = async () => { const p = await escolherPessoa(rows[x.dataset.rp].p, "Quem dividiu com você?"); if (p !== undefined) { rows[x.dataset.rp].p = p; pintar(); } }));
+    el.querySelectorAll("[data-rdel]").forEach((x) => (x.onclick = () => { rows.splice(Number(x.dataset.rdel), 1); if (!rows.length) rows.push({ p: "", v: 0 }); pintar(); }));
+    $("[data-radd]", el).onclick = () => { rows.push({ p: "", v: 0 }); pintar(); };
+    $("[data-rigual]", el).onclick = () => { if (!(tot > 0)) return aviso("Digite o valor total primeiro."); const n = rows.length + 1, cada = Math.floor(tot / n); rows.forEach((r) => (r.v = cada)); pintar(); };
+    $("[data-rsem]", el).onclick = () => trocarCamada(() => aoOk(null));
+    $("[data-rok]", el).onclick = () => {
+      const ps = rows.filter((r) => r.p && r.v > 0).map((r) => ({ p: r.p, v: r.v }));
+      if (!(tot > 0)) return aviso("Digite o valor total.");
+      if (!ps.length) return aviso("Coloque pelo menos uma pessoa com a parte dela.");
+      if (!(minha() > 0)) return aviso("A sua parte precisa ser maior que zero.");
+      trocarCamada(() => aoOk({ tot, ps }));
+    };
+  };
+  pintar();
+}
+
 function editarItens(E, aoOk, alvo = 0) {
   let rows = (E.itens || []).map((i) => ({ ...i, q: qtdIt(i) }));
   if (!rows.length) rows.push({ n: "", q: 1, v: 0 });
@@ -1344,6 +1381,7 @@ function itemLanc(l, comData, op = {}) {
     if (l.pessoa) partes.push(`${ic("user-round")}${esc(pessoa(l.pessoa).nome)}`);
     if (l.tag) partes.push(`<span class="tag-l">#${esc(l.tag)}</span>`);
   }
+  if (l.rat && l.tipo === "despesa" && !l.paga) partes.push(`<span class="rat-s">${ic("users")}sua parte de ${fmtR(l.rat.tot)} · com ${l.rat.ps.map((x) => esc(pessoa(x.p).nome)).join(", ")}</span>`);
   if (l.paga && l.tipo === "despesa" && !l.credito) {
     const rc = l.recebido || (l.partesDiv ? null : null);
     const pq = l.aRecParte ? ` ${fmtR(l.aRecParte)} de ${fmtR(l.valorOrig)}` : "";
@@ -2990,7 +3028,7 @@ function abrirEditor(l, opc = {}) {
   }
   // ligação com um recorrente (editar um lançamento: "é o Salário de outubro")
   const ligAntes = editando ? l.fixo || "" : "";
-  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || ""; E.paga = editando ? l.paga || "" : ""; E.pagaV = editando && l.pagaV > 0 ? l.pagaV : 0;
+  E.tag = (fonte && fonte.tag) || ""; E.pessoa = (fonte && fonte.pessoa) || ""; E.paga = editando ? l.paga || "" : ""; E.pagaV = editando && l.pagaV > 0 ? l.pagaV : 0; E.rat = editando && l.rat ? JSON.parse(JSON.stringify(l.rat)) : null;
   // itens: editando uma parcela, a lista fica na 1ª parcela (a que representa a compra)
   const repItens = editando && ehParcCartao(l) ? S.d.lancs.filter((x) => x.parc && x.parc.g === l.parc.g).find((x) => x.itens) : null;
   E.itens = ((repItens || fonte || {}).itens || []).map((i) => ({ ...i }));
@@ -3162,7 +3200,7 @@ function abrirEditor(l, opc = {}) {
     const lig = podeLig ? `<button class="chip ${fxL ? "cartao" : ""}" data-lig>${ic("repeat")}<span>${fxL ? esc(fxL.nota || cat(fxL.cat).nome) : "É de um recorrente?"}</span></button>` : "";
     const extra = (E.tipo === "despesa" ? `<button class="chip ${E.itens.length ? "cartao" : ""}" data-itens>${ic("list")}<span>${E.itens.length ? `${E.itens.length} ite${E.itens.length > 1 ? "ns" : "m"}` : "Itens"}</span></button>` : "") + (E.tipo === "despesa" || E.tipo === "receita"
       ? `<button class="chip ${E.tag ? "cartao" : ""}" data-tag>${ic("tag")}<span>${E.tag ? "#" + esc(E.tag) : "Etiqueta"}</span></button><button class="chip ${E.pessoa ? "cartao" : ""}" data-pessoa>${ic("user-round")}<span>${E.pessoa ? esc(pessoa(E.pessoa).nome) : "Para quem"}</span></button>` : "")
-      + (E.tipo === "despesa" && !opc.fixo && !E.lig ? `<button class="chip ${E.paga ? "cartao" : ""}" data-paga>${ic("hand-coins")}<span>${E.paga ? (E.pagaV ? `${esc(pessoa(E.paga).nome)} paga ${fmtR(E.pagaV)}` : `${esc(pessoa(E.paga).nome)} paga tudo`) : "Outra pessoa paga?"}</span></button>` : "");
+      + (E.tipo === "despesa" && !opc.fixo && !E.lig ? `<button class="chip ${E.paga || E.rat ? "cartao" : ""}" data-paga>${ic(E.rat ? "users" : "hand-coins")}<span>${E.paga ? (E.pagaV ? `${esc(pessoa(E.paga).nome)} paga ${fmtR(E.pagaV)}` : `${esc(pessoa(E.paga).nome)} paga tudo`) : E.rat ? `Sua parte de ${fmtR(E.rat.tot)}` : "Outra pessoa paga?"}</span></button>` : "");
     const div = !editando && !E.repetir && (E.tipo === "despesa" || E.tipo === "receita") ? `<button class="chip chip-div" data-dividir>${ic("plus")}<span>Dividir pagamento</span></button>` : "";
     // Tela limpa: os botões ficam guardados (escondidos); na tela aparece um resumo do pagamento,
     // as marcas do que está em uso e "Mais opções". Cada linha das gavetas aciona o botão guardado.
@@ -3208,9 +3246,18 @@ function abrirEditor(l, opc = {}) {
     const btg = $("[data-tag]", el);
     if (btg) btg.onclick = async () => { const t = await escolherTag(E.tag); if (t !== undefined) { E.tag = t; pintarChips(); } };
     const bpg = $("[data-paga]", el);
+    const voltaTotal = () => { if (E.rat) { E.expr = nf0.format(E.rat.tot / 100).replace(/\./g, ""); E.rat = null; pintarVisor(); } };
     if (bpg) bpg.onclick = async () => {
+      const modo = await escolher("Outra pessoa paga?", [
+        { valor: "um", rotulo: "Eu paguei, a pessoa vai me pagar", sub: "tudo ou uma parte (fica em A receber)", icone: "hand-coins" },
+        { valor: "rat", rotulo: "Outra pessoa pagou, eu dei só a minha parte", sub: "ex.: presente em que cada um deu uma parte", icone: "users" },
+        ...(E.paga || E.rat ? [{ valor: "nao", rotulo: "Ninguém, só eu pago", icone: "x" }] : [])], E.rat ? "rat" : E.paga ? "um" : "");
+      if (modo === null || modo === undefined) return;
+      if (modo === "nao") { E.paga = ""; E.pagaV = 0; voltaTotal(); pintarChips(); return; }
+      if (modo === "rat") { const v = calc().valor; editarRateio(E, (r) => { E.rat = r; if (r) { E.paga = ""; E.pagaV = 0; E.expr = nf0.format((r.tot - r.ps.reduce((t, x) => t + x.v, 0)) / 100).replace(/\./g, ""); pintarVisor(); } pintarChips(); }, v > 0 ? v : 0); return; }
       const p = await escolherPessoa(E.paga, "Quem vai te pagar esta compra?"); if (p === undefined) return;
       E.paga = p; if (!p) { E.pagaV = 0; pintarChips(); return; }
+      voltaTotal();
       const tot = calc().valor; if (!(tot > 0)) { E.pagaV = 0; pintarChips(); return; }
       const nm = pessoa(p).nome, met = Math.round(tot / 2);
       const m = await escolher(`Quanto ${nm} vai te pagar?`, [
@@ -3410,6 +3457,7 @@ function abrirEditor(l, opc = {}) {
     if (E.tipo === "despesa" || E.tipo === "receita") { if (E.tag) base.tag = E.tag; if (E.pessoa) base.pessoa = E.pessoa; }
     const itensB = E.tipo === "despesa" && E.itens.length ? E.itens.map((i) => ({ ...i })) : null;
     if (E.tipo === "despesa" && E.paga) { base.paga = E.paga; if (E.pagaV > 0 && E.pagaV < r.valor) base.pagaV = E.pagaV; }
+    if (E.tipo === "despesa" && E.rat && !E.paga) base.rat = E.rat;
 
     let msg = "Lançamento adicionado.";
     const parcelado = (E.cartao || E.tipo === "receita") && E.parcelas > 1;
@@ -3427,7 +3475,7 @@ function abrirEditor(l, opc = {}) {
       if (!base.fatMes) delete alvo.fatMes;
       // etiqueta e pessoa valem para a compra inteira (todas as parcelas)
       const grp = alvo.parc ? S.d.lancs.filter((y) => y.parc && y.parc.g === alvo.parc.g) : [alvo];
-      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; if (base.paga) x.paga = base.paga; else { delete x.paga; delete x.recebido; } if (base.pagaV) x.pagaV = base.pagaV; else delete x.pagaV; }
+      for (const x of grp) { if (base.tag) x.tag = base.tag; else delete x.tag; if (base.pessoa) x.pessoa = base.pessoa; else delete x.pessoa; delete x.itens; if (base.paga) x.paga = base.paga; else { delete x.paga; delete x.recebido; } if (base.pagaV) x.pagaV = base.pagaV; else delete x.pagaV; if (base.rat) x.rat = base.rat; else delete x.rat; }
       if (itensB) grp.reduce((a, b) => (b.parc && a.parc && b.parc.n < a.parc.n ? b : a)).itens = itensB;
       if (!alvo.cartao && alvo.tipo !== "receita") delete alvo.parc;
       msg = "Alterações salvas.";

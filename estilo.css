@@ -1172,3 +1172,14 @@ label.chk { display: flex; align-items: center; gap: 8px; font-size: 14px; margi
 .item.entra .bola, .item.entra .bola.cor { background: #D7F0DF; color: #1B8A4B; }
 .item.entra .val { color: #1B8A4B; font-weight: 600; }
 .item.entra + .item.entra { border-top-color: #DCEFE2; }
+
+/* v3.56 compra dividida (sua parte) */
+.rat-tot { display: block; margin: 12px 0 4px; } .rat-tot small { display: block; color: #777; font-size: 13px; margin-bottom: 4px; }
+.rat-tot input { width: 100%; font-size: 22px; font-weight: 700; padding: 10px 12px; border: 1.5px solid #ddd; border-radius: 12px; box-sizing: border-box; }
+.rat-h { font-size: 15px; margin: 16px 0 6px; }
+.rat-l { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.rat-p { flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1.5px dashed #ccc; border-radius: 12px; background: #fff; font: inherit; color: #888; text-align: left; min-width: 0; }
+.rat-p.on { border-style: solid; color: #222; } .rat-p svg { width: 18px; height: 18px; flex: none; } .rat-p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rat-l input { width: 96px; padding: 10px; border: 1.5px solid #ddd; border-radius: 12px; font: inherit; text-align: right; }
+.rat-acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+.rat-s { display: inline-flex; align-items: center; gap: 3px; } .rat-s svg { width: 14px; height: 14px; }
